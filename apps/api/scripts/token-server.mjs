@@ -16,13 +16,13 @@ const PORT = Number(process.env.TOKEN_HELPER_PORT || 5179);
 
 const FIREBASE_CONFIG = {
   apiKey: process.env.FIREBASE_API_KEY || '',
-  authDomain: process.env.FIREBASE_AUTH_DOMAIN || '',
-  projectId: process.env.FIREBASE_PROJECT_ID || ''
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN || 'counter-app-202612.firebaseapp.com',
+  projectId: process.env.FIREBASE_PROJECT_ID || 'counter-app-202612'
 };
 
 const ENV_URLS = {
-  dev: process.env.COUNTER_API_DEV_URL || 'http://localhost:8080',
-  prod: process.env.COUNTER_API_PROD_URL || 'http://localhost:8080'
+  dev: process.env.COUNTER_API_DEV_URL || 'https://counter-app-api-dev-vvcbu74mca-ue.a.run.app',
+  prod: process.env.COUNTER_API_PROD_URL || 'https://counter-app-api-prod-vvcbu74mca-ue.a.run.app'
 };
 
 const HTML = `<!DOCTYPE html>
