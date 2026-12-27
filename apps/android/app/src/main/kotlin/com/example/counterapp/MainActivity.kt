@@ -4,39 +4,147 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.counterapp.auth.AuthCancelledException
+import com.example.counterapp.auth.AuthSessionManager
+import com.example.counterapp.auth.FirebaseAuthSessionManager
+import com.example.counterapp.auth.SignedInGoogleUser
+import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.CounterDatabase
 import com.example.counterapp.data.CounterRepository
-import com.example.counterapp.ui.HomeViewModel
+import com.example.counterapp.data.ServerConfig
+import com.example.counterapp.data.ServerConfigStore
+import com.example.counterapp.data.SharedPrefsServerConfigStore
 import com.example.counterapp.ui.HistoryViewModel
-import com.example.counterapp.ui.screens.HomeScreen
+import com.example.counterapp.ui.HomeViewModel
+import com.example.counterapp.ui.components.DevModeSettingsDialog
+import com.example.counterapp.ui.components.GoogleSignInGate
 import com.example.counterapp.ui.screens.HistoryScreen
+import com.example.counterapp.ui.screens.HomeScreen
 import com.example.counterapp.ui.theme.CounterAppTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
+
         val database = CounterDatabase.getDatabase(applicationContext)
         val repository = CounterRepository(database.counterDao(), database.eventLogDao())
+        val serverConfigStore = SharedPrefsServerConfigStore(applicationContext)
+        val authSessionManager = FirebaseAuthSessionManager()
 
         setContent {
             CounterAppTheme {
-                AppNavigation(repository)
+                CounterAppRoot(
+                    repository = repository,
+                    serverConfigStore = serverConfigStore,
+                    authSessionManager = authSessionManager
+                )
             }
         }
     }
 }
 
 @Composable
-fun AppNavigation(repository: CounterRepository) {
+fun CounterAppRoot(
+    repository: CounterRepository,
+    serverConfigStore: ServerConfigStore,
+    authSessionManager: AuthSessionManager
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val signedInUser by authSessionManager.currentUser.collectAsStateWithLifecycle()
+
+    var serverConfig by remember { mutableStateOf(serverConfigStore.load()) }
+    var showDevModeDialog by remember { mutableStateOf(false) }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val updateServerConfig: (ServerConfig) -> Unit = { next ->
+        serverConfigStore.save(next)
+        serverConfig = next
+        authErrorMessage = null
+    }
+
+    val requiresGoogleSignIn =
+        serverConfig.authMode == AndroidAuthMode.FIREBASE && signedInUser == null
+
+    if (requiresGoogleSignIn) {
+        GoogleSignInGate(
+            serverConfig = serverConfig,
+            isSigningIn = isSigningIn,
+            errorMessage = authErrorMessage,
+            onSignIn = {
+                if (!isSigningIn) {
+                    isSigningIn = true
+                    authErrorMessage = null
+                    coroutineScope.launch {
+                        val result = authSessionManager.signInWithGoogle(context)
+                        isSigningIn = false
+                        result.onFailure { err ->
+                            if (err !is AuthCancelledException) {
+                                authErrorMessage = err.message ?: "Google Sign-In failed"
+                            }
+                        }
+                    }
+                }
+            },
+            onLongPressTitle = { showDevModeDialog = true },
+            onOpenDevMode = { showDevModeDialog = true },
+            onSwitchToProd = { updateServerConfig(ServerConfig()) }
+        )
+    } else {
+        AppNavigation(
+            repository = repository,
+            serverConfig = serverConfig,
+            signedInUser = signedInUser,
+            onLongPressTitle = { showDevModeDialog = true },
+            onOpenDevMode = { showDevModeDialog = true },
+            onSwitchToProd = { updateServerConfig(ServerConfig()) },
+            onSignOut = {
+                coroutineScope.launch {
+                    authSessionManager.signOut(context)
+                }
+            }
+        )
+    }
+
+    if (showDevModeDialog) {
+        DevModeSettingsDialog(
+            currentConfig = serverConfig,
+            onDismiss = { showDevModeDialog = false },
+            onSave = { nextConfig ->
+                updateServerConfig(nextConfig)
+                showDevModeDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+fun AppNavigation(
+    repository: CounterRepository,
+    serverConfig: ServerConfig = ServerConfig(),
+    signedInUser: SignedInGoogleUser? = null,
+    onLongPressTitle: () -> Unit = {},
+    onOpenDevMode: () -> Unit = {},
+    onSwitchToProd: () -> Unit = {},
+    onSignOut: () -> Unit = {}
+) {
     val navController = rememberNavController()
 
     NavHost(navController = navController, startDestination = "home") {
@@ -44,13 +152,20 @@ fun AppNavigation(repository: CounterRepository) {
             val viewModel: HomeViewModel = viewModel(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
                         return HomeViewModel(repository) as T
                     }
                 }
             )
             HomeScreen(
                 viewModel = viewModel,
-                onNavigateToHistory = { id -> navController.navigate("history/$id") }
+                onNavigateToHistory = { id -> navController.navigate("history/$id") },
+                serverConfig = serverConfig,
+                signedInUser = signedInUser,
+                onLongPressTitle = onLongPressTitle,
+                onOpenDevMode = onOpenDevMode,
+                onSwitchToProd = onSwitchToProd,
+                onSignOut = onSignOut
             )
         }
         composable(
@@ -61,6 +176,7 @@ fun AppNavigation(repository: CounterRepository) {
             val viewModel: HistoryViewModel = viewModel(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
                         return HistoryViewModel(repository, counterId) as T
                     }
                 }

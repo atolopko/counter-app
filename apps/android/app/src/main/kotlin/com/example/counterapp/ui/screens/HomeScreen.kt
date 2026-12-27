@@ -1,6 +1,8 @@
 package com.example.counterapp.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,11 +15,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.example.counterapp.auth.SignedInGoogleUser
 import com.example.counterapp.data.Counter
+import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.CounterUiModel
 import com.example.counterapp.ui.ImportStatus
+import com.example.counterapp.ui.components.AccountMenuButton
+import com.example.counterapp.ui.components.NonProdEnvironmentBanner
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import android.content.Intent
@@ -38,17 +46,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
-    onNavigateToHistory: (Long) -> Unit
+    onNavigateToHistory: (Long) -> Unit,
+    serverConfig: ServerConfig = ServerConfig(),
+    signedInUser: SignedInGoogleUser? = null,
+    onLongPressTitle: () -> Unit = {},
+    onOpenDevMode: () -> Unit = {},
+    onSwitchToProd: () -> Unit = {},
+    onSignOut: () -> Unit = {}
 ) {
     val counters by viewModel.counters.collectAsState()
     val importStatus by viewModel.importStatus.collectAsState()
     val exportText by viewModel.exportText.collectAsState()
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     
     var showAddDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
@@ -57,7 +72,25 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("Count It!") }
+                title = {
+                    Text(
+                        text = "Count It!",
+                        modifier = Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPressTitle()
+                            }
+                        )
+                    )
+                },
+                actions = {
+                    AccountMenuButton(
+                        serverConfig = serverConfig,
+                        signedInUser = signedInUser,
+                        onSignOut = onSignOut
+                    )
+                }
             )
         },
         floatingActionButton = {
@@ -98,76 +131,89 @@ fun HomeScreen(
             }
         }
     ) { padding ->
-        if (counters.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(32.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (serverConfig.isNonProd) {
+                NonProdEnvironmentBanner(
+                    serverConfig = serverConfig,
+                    onOpenDevMode = onOpenDevMode,
+                    onSwitchToProd = onSwitchToProd
+                )
+            }
+            if (counters.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.Analytics,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "Ready to count?",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        "Start fresh or bring in your history.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(32.dp))
-                    Button(
-                        onClick = { showAddDialog = true },
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(32.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Create First Counter")
-                    }
-                    OutlinedButton(
-                        onClick = { showImportDialog = true },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import Historical Data")
+                        Icon(
+                            Icons.Default.Analytics,
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "Ready to count?",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "Start fresh or bring in your history.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(32.dp))
+                        Button(
+                            onClick = { showAddDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Create First Counter")
+                        }
+                        OutlinedButton(
+                            onClick = { showImportDialog = true },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        ) {
+                            Icon(Icons.Default.FileOpen, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import Historical Data")
+                        }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(counters) { model ->
-                    CounterItem(
-                        counter = model.counter,
-                        addedToday = model.addedToday,
-                        latestLog = model.latestLog,
-                        onIncrement = { viewModel.incrementCounter(model.counter, it) },
-                        onUpdateIncrementAmount = { newAmount ->
-                            viewModel.updateCounter(model.counter.copy(lastIncrementAmount = newAmount))
-                        },
-                        onUndo = { viewModel.undoLastIncrement(model.counter) },
-                        onEdit = { editingCounter = model.counter },
-                        onViewHistory = { onNavigateToHistory(model.counter.id) },
-                        onToggleExpand = { viewModel.updateCounter(model.counter.copy(isExpanded = it)) }
-                    )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(counters) { model ->
+                        CounterItem(
+                            counter = model.counter,
+                            addedToday = model.addedToday,
+                            latestLog = model.latestLog,
+                            onIncrement = { viewModel.incrementCounter(model.counter, it) },
+                            onUpdateIncrementAmount = { newAmount ->
+                                viewModel.updateCounter(model.counter.copy(lastIncrementAmount = newAmount))
+                            },
+                            onUndo = { viewModel.undoLastIncrement(model.counter) },
+                            onEdit = { editingCounter = model.counter },
+                            onViewHistory = { onNavigateToHistory(model.counter.id) },
+                            onToggleExpand = { viewModel.updateCounter(model.counter.copy(isExpanded = it)) }
+                        )
+                    }
                 }
             }
         }
