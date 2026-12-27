@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "327148059325",
+    "project_id": "counter-app-202612",
+    "storage_bucket": "counter-app-202612.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:327148059325:android:939533460b0fb2d70fd5d4",
+        "android_client_info": {
+          "package_name": "com.example.counterapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAdT7eBP2xzjo21A-dTwwLKSCvQbg0xrEk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
