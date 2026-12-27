@@ -1,0 +1,25 @@
+{
+  "name": "counter-app",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@counter-app/api",
+    "build": "npm run build --workspace=@counter-app/shared && npm run build --workspace=@counter-app/api",
+    "test": "npm run test --workspace=@counter-app/api",
+    "test:api": "npm run test --workspace=@counter-app/api",
+    "test:e2e": "npm run test:e2e --workspace=@counter-app/api",
+    "migrate": "npm run migrate --workspace=@counter-app/api",
+    "seed": "npm run seed --workspace=@counter-app/api",
+    "db:dump": "./infra/db-dump.sh",
+    "db:restore": "./infra/db-restore.sh",
+    "typecheck": "npm run typecheck --workspace=@counter-app/shared && npm run typecheck --workspace=@counter-app/api",
+    "auth:token": "node apps/api/scripts/token-server.mjs"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.7",
+    "@neon/env": "^2.1.10"
+  }
+}

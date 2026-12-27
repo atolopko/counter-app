@@ -1,7 +1,28 @@
-# Gradle files
+# Node / TypeScript / Monorepo
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.neon
+apps/api/.data/
+*.log
+coverage/
+.firebase/
+backups/
+*.dump
+
+# Gradle / Android
 .gradle/
+**/.gradle/
 build/
 **/build/
+local.properties
+**/local.properties
+captures/
+.kotlin/
+**/.kotlin/
+*.hprof
 
 # IDE files
 .idea/
@@ -11,18 +32,6 @@ build/
 .settings/
 .classpath
 
-# Local configuration
-local.properties
-
 # OS generated files
 .DS_Store
 Thumbs.db
-
-# Android captures
-captures/
-
-# Memory dumps
-*.hprof
-
-# Kotlin
-.kotlin/
