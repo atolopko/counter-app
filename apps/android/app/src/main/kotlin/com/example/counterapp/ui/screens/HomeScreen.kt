@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -114,6 +115,8 @@ fun HomeScreen(
     onNavigateToHistory: (String) -> Unit,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
+    hasPendingLocalMigration: Boolean = false,
+    onOpenMigrationDialog: () -> Unit = {},
     onLongPressTitle: () -> Unit = {},
     onOpenDevMode: () -> Unit = {},
     onSwitchToProd: () -> Unit = {},
@@ -202,6 +205,16 @@ fun HomeScreen(
                         },
                         leadingIcon = { Icon(Icons.Default.SaveAlt, contentDescription = null) }
                     )
+                    if (hasPendingLocalMigration) {
+                        DropdownMenuItem(
+                            text = { Text("Migrate Local Data") },
+                            onClick = {
+                                showFabMenu = false
+                                onOpenMigrationDialog()
+                            },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) }
+                        )
+                    }
                 }
             }
         }
