@@ -1,56 +1,117 @@
 package com.example.counterapp.ui.screens
 
+import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.counterapp.auth.SignedInGoogleUser
-import com.example.counterapp.data.Counter
+import com.example.counterapp.data.CloudCounter
+import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.data.ServerConfig
+import com.example.counterapp.ui.DataTransferFormat
 import com.example.counterapp.ui.HomeViewModel
-import com.example.counterapp.ui.CounterUiModel
 import com.example.counterapp.ui.ImportStatus
 import com.example.counterapp.ui.components.AccountMenuButton
 import com.example.counterapp.ui.components.NonProdEnvironmentBanner
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import android.content.Intent
-import android.content.Context
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.example.counterapp.data.EventLog
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
-    onNavigateToHistory: (Long) -> Unit,
+    onNavigateToHistory: (String) -> Unit,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
     onLongPressTitle: () -> Unit = {},
@@ -59,15 +120,19 @@ fun HomeScreen(
     onSignOut: () -> Unit = {}
 ) {
     val counters by viewModel.counters.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
     val importStatus by viewModel.importStatus.collectAsState()
-    val exportText by viewModel.exportText.collectAsState()
+    val exportPayload by viewModel.exportPayload.collectAsState()
+    val isExporting by viewModel.isExporting.collectAsState()
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    
+
     var showAddDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var editingCounter by remember { mutableStateOf<Counter?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var editingCounter by remember { mutableStateOf<CloudCounter?>(null) }
 
     Scaffold(
         topBar = {
@@ -85,6 +150,15 @@ fun HomeScreen(
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = { viewModel.refresh() },
+                        enabled = !isLoading
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh"
+                        )
+                    }
                     AccountMenuButton(
                         serverConfig = serverConfig,
                         signedInUser = signedInUser,
@@ -123,7 +197,8 @@ fun HomeScreen(
                         text = { Text("Export Data") },
                         onClick = {
                             showFabMenu = false
-                            viewModel.exportData()
+                            showExportDialog = true
+                            viewModel.exportData(DataTransferFormat.JSON)
                         },
                         leadingIcon = { Icon(Icons.Default.SaveAlt, contentDescription = null) }
                     )
@@ -143,76 +218,116 @@ fun HomeScreen(
                     onSwitchToProd = onSwitchToProd
                 )
             }
-            if (counters.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(32.dp)
+
+            if (isLoading && counters.isNotEmpty()) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                ErrorBanner(
+                    message = errorMessage!!,
+                    onRetry = { viewModel.refresh() },
+                    onDismiss = { viewModel.clearError() }
+                )
+            }
+
+            when {
+                isLoading && counters.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            Icons.Default.Analytics,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            "Ready to count?",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            "Start fresh or bring in your history.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(32.dp))
-                        Button(
-                            onClick = { showAddDialog = true },
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create First Counter")
-                        }
-                        OutlinedButton(
-                            onClick = { showImportDialog = true },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                        ) {
-                            Icon(Icons.Default.FileOpen, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Import Historical Data")
+                            CircularProgressIndicator()
+                            Text(
+                                text = "Loading counters...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(counters) { model ->
-                        CounterItem(
-                            counter = model.counter,
-                            addedToday = model.addedToday,
-                            latestLog = model.latestLog,
-                            onIncrement = { viewModel.incrementCounter(model.counter, it) },
-                            onUpdateIncrementAmount = { newAmount ->
-                                viewModel.updateCounter(model.counter.copy(lastIncrementAmount = newAmount))
-                            },
-                            onUndo = { viewModel.undoLastIncrement(model.counter) },
-                            onEdit = { editingCounter = model.counter },
-                            onViewHistory = { onNavigateToHistory(model.counter.id) },
-                            onToggleExpand = { viewModel.updateCounter(model.counter.copy(isExpanded = it)) }
-                        )
+
+                counters.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Analytics,
+                                contentDescription = null,
+                                modifier = Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                "Ready to count?",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Start fresh or bring in your history.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(32.dp))
+                            Button(
+                                onClick = { showAddDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create First Counter")
+                            }
+                            OutlinedButton(
+                                onClick = { showImportDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                            ) {
+                                Icon(Icons.Default.FileOpen, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Import Historical Data")
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(counters, key = { it.counter.id }) { model ->
+                            CounterItem(
+                                counter = model.counter,
+                                addedToday = model.addedToday,
+                                latestLog = model.latestLog,
+                                onIncrement = { viewModel.incrementCounter(model.counter, it) },
+                                onUpdateIncrementAmount = { newAmount ->
+                                    viewModel.updateCounter(model.counter.copy(lastIncrementAmount = newAmount))
+                                },
+                                onUndo = { viewModel.undoLastIncrement(model.counter) },
+                                onEdit = { editingCounter = model.counter },
+                                onViewHistory = { onNavigateToHistory(model.counter.id) },
+                                onToggleExpand = { viewModel.updateCounter(model.counter.copy(isExpanded = it)) }
+                            )
+                        }
                     }
                 }
             }
@@ -249,8 +364,8 @@ fun HomeScreen(
     if (showImportDialog) {
         ImportDialog(
             onDismiss = { showImportDialog = false },
-            onConfirm = { text ->
-                viewModel.importData(text)
+            onConfirm = { text, format ->
+                viewModel.importData(text, format)
                 showImportDialog = false
             }
         )
@@ -290,31 +405,93 @@ fun HomeScreen(
         else -> {}
     }
 
-    if (exportText != null) {
+    if (showExportDialog) {
+        val currentFormat = exportPayload?.format ?: DataTransferFormat.JSON
+        val content = exportPayload?.content.orEmpty()
         ExportDialog(
-            text = exportText!!,
-            onDismiss = { viewModel.clearExportText() },
+            selectedFormat = currentFormat,
+            text = content,
+            isLoading = isExporting,
+            onSelectFormat = { format ->
+                viewModel.exportData(format)
+            },
+            onDismiss = {
+                showExportDialog = false
+                viewModel.clearExportPayload()
+            },
             onCopy = {
-                clipboardManager.setText(AnnotatedString(exportText!!))
-                viewModel.clearExportText()
+                clipboardManager.setText(AnnotatedString(content))
+                showExportDialog = false
+                viewModel.clearExportPayload()
             },
             onShare = {
-                val sendIntent: Intent = Intent().apply {
+                val mimeType = if (currentFormat == DataTransferFormat.JSON) {
+                    "application/json"
+                } else {
+                    "text/plain"
+                }
+                val sendIntent = Intent().apply {
                     action = Intent.ACTION_SEND
-                    putExtra(Intent.EXTRA_TEXT, exportText)
-                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, content)
+                    type = mimeType
                 }
                 val shareIntent = Intent.createChooser(sendIntent, "Export Counter Data")
                 context.startActivity(shareIntent)
-                viewModel.clearExportText()
+                showExportDialog = false
+                viewModel.clearExportPayload()
             }
         )
     }
 }
 
 @Composable
+fun ErrorBanner(
+    message: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onRetry) {
+                Text("Retry", color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss error",
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun ExportDialog(
+    selectedFormat: DataTransferFormat,
     text: String,
+    isLoading: Boolean,
+    onSelectFormat: (DataTransferFormat) -> Unit,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit
@@ -324,26 +501,64 @@ fun ExportDialog(
         title = { Text("Export Data") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    DataTransferFormat.entries.forEachIndexed { index, format ->
+                        SegmentedButton(
+                            selected = selectedFormat == format,
+                            onClick = { if (selectedFormat != format) onSelectFormat(format) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = DataTransferFormat.entries.size
+                            )
+                        ) {
+                            Text(
+                                text = if (format == DataTransferFormat.JSON) "JSON (Lossless)" else "Text",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "You can copy this data to your clipboard or share it to another app (like Drive, Email, or a File Manager).",
+                    text = if (selectedFormat == DataTransferFormat.JSON) {
+                        "Lossless JSON preserves exact millisecond timestamps and counter metadata."
+                    } else {
+                        "Legacy text format groups increments by date (MM/DD/YY)."
+                    },
                     style = MaterialTheme.typography.bodySmall
                 )
-                TextField(
-                    value = text,
-                    onValueChange = {},
-                    readOnly = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp)
-                )
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    TextField(
+                        value = text,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                    )
+                }
             }
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onCopy) {
+                OutlinedButton(
+                    onClick = onCopy,
+                    enabled = !isLoading && text.isNotEmpty()
+                ) {
                     Text("Copy")
                 }
-                Button(onClick = onShare) {
+                Button(
+                    onClick = onShare,
+                    enabled = !isLoading && text.isNotEmpty()
+                ) {
                     Text("Share / Save to...")
                 }
             }
@@ -354,19 +569,43 @@ fun ExportDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String, DataTransferFormat) -> Unit
 ) {
+    var selectedFormat by remember { mutableStateOf(DataTransferFormat.JSON) }
     var text by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Import Data") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    DataTransferFormat.entries.forEachIndexed { index, format ->
+                        SegmentedButton(
+                            selected = selectedFormat == format,
+                            onClick = { selectedFormat = format },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = DataTransferFormat.entries.size
+                            )
+                        ) {
+                            Text(
+                                text = if (format == DataTransferFormat.JSON) "JSON (Lossless)" else "Text",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "Format:\nCounter Name\nMM/DD/YY [val1 val2 ...]",
+                    text = if (selectedFormat == DataTransferFormat.JSON) {
+                        "Paste a lossless JSON backup exported from Count It!"
+                    } else {
+                        "Format:\nCounter Name\nMM/DD/YY [val1 val2 ...]"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary
                 )
@@ -376,12 +615,23 @@ fun ImportDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp),
-                    placeholder = { Text("Paste data here...") }
+                    placeholder = {
+                        Text(
+                            if (selectedFormat == DataTransferFormat.JSON) {
+                                "Paste JSON backup here..."
+                            } else {
+                                "Paste text data here..."
+                            }
+                        )
+                    }
                 )
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(text) }) {
+            Button(
+                onClick = { onConfirm(text, selectedFormat) },
+                enabled = text.isNotBlank()
+            ) {
                 Text("Import")
             }
         },
@@ -400,7 +650,7 @@ fun AnimatedCounterText(
     prefix: String = ""
 ) {
     var previousCount by remember { mutableStateOf(count) }
-    
+
     // Scale animation triggered on change
     var scale by remember { mutableFloatStateOf(1f) }
     val animatedScale by animateFloatAsState(
@@ -426,10 +676,10 @@ fun AnimatedCounterText(
         transitionSpec = {
             if (targetState > initialState) {
                 slideInVertically { height -> height } + fadeIn() togetherWith
-                        slideOutVertically { height -> -height } + fadeOut()
+                    slideOutVertically { height -> -height } + fadeOut()
             } else {
                 slideInVertically { height -> -height } + fadeIn() togetherWith
-                        slideOutVertically { height -> height } + fadeOut()
+                    slideOutVertically { height -> height } + fadeOut()
             }.using(SizeTransform(clip = false))
         },
         label = "counter",
@@ -445,9 +695,9 @@ fun AnimatedCounterText(
 
 @Composable
 fun CounterItem(
-    counter: Counter,
+    counter: CloudCounter,
     addedToday: Int,
-    latestLog: EventLog?,
+    latestLog: CloudEventLog?,
     onIncrement: (Int) -> Unit,
     onUpdateIncrementAmount: (Int) -> Unit,
     onUndo: () -> Unit,
@@ -530,7 +780,9 @@ fun CounterItem(
                         Button(
                             onClick = { onIncrement(counter.lastIncrementAmount) },
                             contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(36.dp).padding(end = 4.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .padding(end = 4.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text("+${counter.lastIncrementAmount}", style = MaterialTheme.typography.labelLarge)
@@ -547,7 +799,7 @@ fun CounterItem(
                     }
                 }
             }
-            
+
             AnimatedVisibility(
                 visible = counter.isExpanded,
                 enter = expandVertically(),
@@ -565,7 +817,7 @@ fun CounterItem(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 12.dp)
                     )
-                    
+
                     AnimatedCounterText(
                         count = addedToday,
                         prefix = "Today: ",
@@ -599,11 +851,11 @@ fun CounterItem(
                                     ) {
                                         Icon(Icons.Default.Remove, contentDescription = "Decrease Step", modifier = Modifier.size(20.dp))
                                     }
-                                    
-                                    var editAmountText by remember(counter.lastIncrementAmount) { 
-                                        mutableStateOf(counter.lastIncrementAmount.toString()) 
+
+                                    var editAmountText by remember(counter.lastIncrementAmount) {
+                                        mutableStateOf(counter.lastIncrementAmount.toString())
                                     }
-                                    
+
                                     BasicTextField(
                                         value = editAmountText,
                                         onValueChange = { newValue ->
@@ -669,12 +921,12 @@ fun AddEditCounterDialog(
 
     if (showDeleteConfirm) {
         AlertDialog(
-            onDismissRequest = { 
-                showDeleteConfirm = false 
+            onDismissRequest = {
+                showDeleteConfirm = false
                 deleteConfirmName = ""
             },
             title = { Text("Delete Counter?") },
-            text = { 
+            text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("This will permanently delete \"$initialName\" and all its historical data. This action cannot be undone.")
                     Text("Please type \"$initialName\" to confirm:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
@@ -701,8 +953,8 @@ fun AddEditCounterDialog(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { 
-                    showDeleteConfirm = false 
+                TextButton(onClick = {
+                    showDeleteConfirm = false
                     deleteConfirmName = ""
                 }) {
                     Text("Cancel")
@@ -741,9 +993,9 @@ fun AddEditCounterDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { 
-                val amount = amountText.toIntOrNull() ?: 10
-                onConfirm(name, amount) 
+            Button(onClick = {
+                val amount = amountText.toIntOrNull()?.coerceAtLeast(1) ?: 10
+                onConfirm(name, amount)
             }) {
                 Text("Save")
             }

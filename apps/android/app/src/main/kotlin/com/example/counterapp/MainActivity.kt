@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,8 +25,8 @@ import com.example.counterapp.auth.AuthSessionManager
 import com.example.counterapp.auth.FirebaseAuthSessionManager
 import com.example.counterapp.auth.SignedInGoogleUser
 import com.example.counterapp.data.AndroidAuthMode
-import com.example.counterapp.data.CounterDatabase
-import com.example.counterapp.data.CounterRepository
+import com.example.counterapp.data.CloudCounterRepository
+import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.ServerConfigStore
 import com.example.counterapp.data.SharedPrefsServerConfigStore
@@ -42,15 +43,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val database = CounterDatabase.getDatabase(applicationContext)
-        val repository = CounterRepository(database.counterDao(), database.eventLogDao())
         val serverConfigStore = SharedPrefsServerConfigStore(applicationContext)
         val authSessionManager = FirebaseAuthSessionManager()
+        val apiClient = CounterApiClient(
+            configProvider = { serverConfigStore.load() },
+            idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
+        )
+        val cloudRepository = CloudCounterRepository(apiClient)
 
         setContent {
             CounterAppTheme {
                 CounterAppRoot(
-                    repository = repository,
+                    cloudRepository = cloudRepository,
                     serverConfigStore = serverConfigStore,
                     authSessionManager = authSessionManager
                 )
@@ -61,7 +65,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun CounterAppRoot(
-    repository: CounterRepository,
+    cloudRepository: CloudCounterRepository,
     serverConfigStore: ServerConfigStore,
     authSessionManager: AuthSessionManager
 ) {
@@ -109,7 +113,7 @@ fun CounterAppRoot(
         )
     } else {
         AppNavigation(
-            repository = repository,
+            cloudRepository = cloudRepository,
             serverConfig = serverConfig,
             signedInUser = signedInUser,
             onLongPressTitle = { showDevModeDialog = true },
@@ -137,7 +141,7 @@ fun CounterAppRoot(
 
 @Composable
 fun AppNavigation(
-    repository: CounterRepository,
+    cloudRepository: CloudCounterRepository,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
     onLongPressTitle: () -> Unit = {},
@@ -153,10 +157,18 @@ fun AppNavigation(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HomeViewModel(repository) as T
+                        return HomeViewModel(cloudRepository) as T
                     }
                 }
             )
+            var hasObservedInitialConfig by remember { mutableStateOf(false) }
+            LaunchedEffect(serverConfig, signedInUser?.uid) {
+                if (hasObservedInitialConfig) {
+                    viewModel.refresh()
+                } else {
+                    hasObservedInitialConfig = true
+                }
+            }
             HomeScreen(
                 viewModel = viewModel,
                 onNavigateToHistory = { id -> navController.navigate("history/$id") },
@@ -170,14 +182,14 @@ fun AppNavigation(
         }
         composable(
             "history/{counterId}",
-            arguments = listOf(navArgument("counterId") { type = NavType.LongType })
+            arguments = listOf(navArgument("counterId") { type = NavType.StringType })
         ) { backStackEntry ->
-            val counterId = backStackEntry.arguments?.getLong("counterId") ?: 0L
+            val counterId = backStackEntry.arguments?.getString("counterId").orEmpty()
             val viewModel: HistoryViewModel = viewModel(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HistoryViewModel(repository, counterId) as T
+                        return HistoryViewModel(cloudRepository, counterId) as T
                     }
                 }
             )
