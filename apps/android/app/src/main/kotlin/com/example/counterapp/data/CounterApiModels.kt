@@ -193,10 +193,17 @@ data class BulkMigrationResponseDto(
     val countersImported: Int? = null,
     val eventsImported: Int? = null,
     val payloadSha256: String? = null,
-    val migratedCounters: Int,
-    val skippedCounters: Int,
-    val migratedLogs: Int,
-    val skippedLogs: Int,
+    val migratedCounters: Int = 0,
+    val skippedCounters: Int = 0,
+    val migratedLogs: Int = 0,
+    val skippedLogs: Int = 0,
+    val counters: List<CounterDto> = emptyList()
+)
+
+@Serializable
+data class JsonImportResponseDto(
+    val countersImported: Int,
+    val eventsImported: Int,
     val counters: List<CounterDto> = emptyList()
 )
 

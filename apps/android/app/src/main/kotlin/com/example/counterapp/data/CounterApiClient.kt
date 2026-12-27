@@ -233,7 +233,7 @@ class CounterApiClient(
     suspend fun exportJson(): LosslessExportPayloadDto =
         execute("GET", "/api/v1/export/json")
 
-    suspend fun importJson(payload: LosslessExportPayloadDto): BulkMigrationResponseDto =
+    suspend fun importJson(payload: LosslessExportPayloadDto): JsonImportResponseDto =
         execute("POST", "/api/v1/import/json", json.encodeToString(payload))
 
     suspend fun exportText(timezoneOffsetMinutes: Int = 0): TextExportResponseDto =
