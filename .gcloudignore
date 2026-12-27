@@ -1,0 +1,16 @@
+.git/
+node_modules/
+**/node_modules/
+**/dist/
+apps/android/
+docs/
+backups/
+.env
+.env.*
+.neon
+apps/api/.data/
+*.log
+*.dump
+*.hprof
+.DS_Store
+.firebase/
