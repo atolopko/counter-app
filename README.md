@@ -54,9 +54,33 @@ If you want to send the app file to your phone without a cable:
 4. **Install**: Open the file on your phone. You may need to grant permission to "Install from Unknown Sources" in your phone's browser or file manager.
 
 ## Testing
-To run unit tests:
+To run Android unit tests:
 ```bash
 ./gradlew test
+```
+
+## Backend API (`apps/api`)
+
+The cloud backend (`@counter-app/api`) is a Fastify 5 + TypeScript + PostgreSQL (Neon / embedded PGlite) API providing per-user isolated counters, transactional event logs, idempotent Android Room bulk migration, and lossless JSON / legacy text import & export.
+
+### Local Development
+```bash
+npm install
+npm run build
+npm run typecheck
+npm test
+```
+
+Start the API locally with embedded PGlite and dev auth:
+```bash
+FORCE_PGLITE=true AUTH_MODE=dev INITIAL_ADMIN_EMAIL=admin@counterapp.local npm run dev:api
+```
+- Interactive Swagger UI: `http://localhost:8080/docs`
+- Health / Readiness / Metrics: `GET /health`, `GET /ready`, `GET /metrics`, `GET /api/v1/admin/metrics`
+
+### Live E2E Smoke Test
+```bash
+E2E_BASE_URL=http://localhost:8080 E2E_DEV_EMAIL=admin@counterapp.local npm run test:e2e
 ```
 
 ### Testing Backup and Restore
