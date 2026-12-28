@@ -64,6 +64,7 @@ class CloudCounterRepositoryTest {
         assertEquals(1, summaries.size)
         assertEquals(COUNTER_ID, summaries[0].counter.id)
         assertEquals("Pushups", summaries[0].counter.name)
+        assertEquals(5, summaries[0].counter.incrementStep)
         assertEquals(10, summaries[0].addedToday)
         assertNotNull(summaries[0].latestLog)
         assertEquals(1_700_000_000_123L, summaries[0].latestLog?.timestamp)
@@ -71,8 +72,63 @@ class CloudCounterRepositoryTest {
         val first = repository.incrementCounter(COUNTER_ID, 10)
         val second = repository.incrementCounter(COUNTER_ID, 10)
         assertEquals(25, first.counter.currentCount)
+        assertEquals(5, first.counter.incrementStep)
         assertEquals(25, second.counter.currentCount)
         assertEquals(listOf("idem-1", "idem-2"), seenIdempotencyKeys)
+    }
+
+    @Test
+    fun addAndUpdateCounterThreadIncrementStepThroughApiClient() = runTest(testDispatcher) {
+        var capturedCreateBody = ""
+        var capturedPatchBody = ""
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyBuf = Buffer()
+                req.body?.writeTo(bodyBuf)
+                val bodyStr = bodyBuf.readUtf8()
+                when {
+                    req.method == "POST" && path == "/api/v1/counters" -> {
+                        capturedCreateBody = bodyStr
+                        jsonResponse(chain, 201, SAMPLE_COUNTER_JSON)
+                    }
+                    req.method == "PATCH" && path == "/api/v1/counters/$COUNTER_ID" -> {
+                        capturedPatchBody = bodyStr
+                        jsonResponse(
+                            chain,
+                            200,
+                            SAMPLE_COUNTER_JSON.replace("\"lastIncrementAmount\": 10", "\"lastIncrementAmount\": 30")
+                                .replace("\"incrementStep\": 5", "\"incrementStep\": 7")
+                        )
+                    }
+                    else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                }
+            }
+            .build()
+
+        val client = CounterApiClient(
+            configProvider = { ServerConfig(baseUrl = ServerConfig.DEFAULT_LOCAL_URL, authMode = AndroidAuthMode.DEV) },
+            http = mockHttp,
+            ioDispatcher = testDispatcher
+        )
+        val repository = CloudCounterRepository(apiClient = client)
+
+        val created = repository.addCounter(name = "Pushups", initialIncrement = 25, incrementStep = 5)
+        assertEquals(5, created.incrementStep)
+        assertTrue(capturedCreateBody.contains("\"lastIncrementAmount\":25"))
+        assertTrue(capturedCreateBody.contains("\"incrementStep\":5"))
+
+        val updated = repository.updateCounter(
+            counterId = COUNTER_ID,
+            lastIncrementAmount = 30,
+            incrementStep = 7
+        )
+        assertEquals(30, updated.lastIncrementAmount)
+        assertEquals(7, updated.incrementStep)
+        assertTrue(capturedPatchBody.contains("\"lastIncrementAmount\":30"))
+        assertTrue(capturedPatchBody.contains("\"incrementStep\":7"))
     }
 
     @Test
@@ -98,6 +154,7 @@ class CloudCounterRepositoryTest {
                                   "name": "Pushups",
                                   "currentCount": 25,
                                   "lastIncrementAmount": 10,
+                                  "incrementStep": 5,
                                   "isExpanded": true,
                                   "sortOrder": 0,
                                   "logs": [
@@ -135,11 +192,13 @@ class CloudCounterRepositoryTest {
         val exportedJson = repository.exportLosslessJson()
         assertTrue(exportedJson.contains("1700000000123"))
         assertTrue(exportedJson.contains("1700000000456"))
+        assertTrue(exportedJson.contains("\"incrementStep\": 5"))
 
         val importedSummary = repository.importLosslessJson(exportedJson)
         assertEquals(mapOf("Pushups" to 2), importedSummary)
         assertTrue(capturedImportBody.contains("1700000000123"))
         assertTrue(capturedImportBody.contains("1700000000456"))
+        assertTrue(capturedImportBody.contains("\"incrementStep\":5"))
     }
 
     companion object {
@@ -166,6 +225,7 @@ class CloudCounterRepositoryTest {
               "name": "Pushups",
               "currentCount": 25,
               "lastIncrementAmount": 10,
+              "incrementStep": 5,
               "isExpanded": true,
               "sortOrder": 0,
               "createdAt": "2026-01-01T00:00:00.000Z",
@@ -180,6 +240,7 @@ class CloudCounterRepositoryTest {
               "name": "Pushups",
               "currentCount": 25,
               "lastIncrementAmount": 10,
+              "incrementStep": 5,
               "isExpanded": true,
               "sortOrder": 0,
               "createdAt": "2026-01-01T00:00:00.000Z",

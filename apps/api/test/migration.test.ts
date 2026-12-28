@@ -73,6 +73,7 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
       payload: {
         name: 'Push-ups',
         lastIncrementAmount: 20,
+        incrementStep: 5,
         isExpanded: true,
         sortOrder: 0
       }
@@ -126,6 +127,8 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
     const jsonBackup = exported.json();
     expect(jsonBackup.schemaVersion).toBe(1);
     expect(jsonBackup.counters).toHaveLength(2);
+    expect(jsonBackup.counters[0].incrementStep).toBe(5);
+    expect(jsonBackup.counters[1].incrementStep).toBe(1);
     expect(jsonBackup.counters[0].logs[0].timestampMs).toBe(ts1);
 
     // Import into OTHER_EMAIL
@@ -151,13 +154,51 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
     expect(otherBackup.counters[0].name).toBe('Push-ups');
     expect(otherBackup.counters[0].currentCount).toBe(50);
     expect(otherBackup.counters[0].lastIncrementAmount).toBe(5);
+    expect(otherBackup.counters[0].incrementStep).toBe(5);
     expect(otherBackup.counters[0].isExpanded).toBe(true);
     expect(otherBackup.counters[0].sortOrder).toBe(0);
+    expect(otherBackup.counters[1].incrementStep).toBe(1);
     expect(otherBackup.counters[0].logs.map((l: { timestampMs: number }) => l.timestampMs)).toEqual(
       jsonBackup.counters[0].logs.map((l: { timestampMs: number }) => l.timestampMs)
     );
     expect(
       otherBackup.counters[0].logs.map((l: { resultingCount: number }) => l.resultingCount)
     ).toEqual([15, 35, 45, 50]);
+  });
+
+  it('imports legacy v1 JSON payloads without incrementStep and defaults incrementStep to 1', async () => {
+    const legacyPayload = {
+      schemaVersion: 1,
+      exportedAt: '2025-01-01T00:00:00.000Z',
+      exportedAtMs: 1735689600000,
+      counters: [
+        {
+          name: 'Legacy Counter',
+          currentCount: 10,
+          lastIncrementAmount: 10,
+          isExpanded: true,
+          sortOrder: 0,
+          logs: [
+            {
+              seq: 1,
+              timestampMs: 1735689600000,
+              amountChanged: 10,
+              resultingCount: 10
+            }
+          ]
+        }
+      ]
+    };
+
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/api/v1/import/json',
+      headers: { 'x-dev-user-email': OTHER_EMAIL },
+      payload: legacyPayload
+    });
+    expect(imported.statusCode).toBe(201);
+    expect(imported.json().countersImported).toBe(1);
+    expect(imported.json().counters[0].name).toBe('Legacy Counter');
+    expect(imported.json().counters[0].incrementStep).toBe(1);
   });
 });

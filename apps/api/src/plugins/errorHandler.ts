@@ -19,6 +19,17 @@ interface PgLikeError {
   constraint?: string;
 }
 
+interface ZodLikeError {
+  name?: string;
+  issues?: Array<{ path: Array<string | number>; message: string }>;
+}
+
+function isZodError(err: unknown): err is ZodError {
+  if (err instanceof ZodError) return true;
+  const candidate = err as ZodLikeError | null | undefined;
+  return candidate?.name === 'ZodError' && Array.isArray(candidate.issues);
+}
+
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((err: FastifyError | Error, request, reply) => {
     if (err instanceof AppError) {
@@ -32,7 +43,7 @@ export function registerErrorHandler(app: FastifyInstance): void {
       });
     }
 
-    if (err instanceof ZodError) {
+    if (isZodError(err)) {
       return reply.status(400).send({
         error: {
           code: 'VALIDATION_ERROR',
@@ -80,7 +91,7 @@ export function registerErrorHandler(app: FastifyInstance): void {
       return reply.status(400).send({
         error: {
           code: 'CONSTRAINT_VIOLATION',
-          message: 'Operation violates a data constraint (e.g., lastIncrementAmount must be positive)',
+          message: 'Operation violates a data constraint (e.g., lastIncrementAmount and incrementStep must be positive)',
           details: { constraint: pgErr.constraint },
           requestId: request.id
         }

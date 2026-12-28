@@ -71,6 +71,7 @@ export const CounterDtoSchema = z.object({
   name: z.string().min(1).max(160),
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
+  incrementStep: z.number().int().positive(),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0),
   createdAt: IsoTimestampSchema,
@@ -87,6 +88,7 @@ export type CounterSummaryDto = z.infer<typeof CounterSummaryDtoSchema>;
 export const CreateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160),
   lastIncrementAmount: z.number().int().default(10),
+  incrementStep: z.number().int().positive().default(1),
   isExpanded: z.boolean().default(true),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -95,6 +97,7 @@ export type CreateCounterRequest = z.infer<typeof CreateCounterRequestSchema>;
 export const UpdateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
   lastIncrementAmount: z.number().int().optional(),
+  incrementStep: z.number().int().positive().optional(),
   isExpanded: z.boolean().optional(),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -135,6 +138,7 @@ export const LosslessExportCounterSchema = z.object({
   name: z.string().trim().min(1).max(160),
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
+  incrementStep: z.number().int().positive().optional(),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0).default(0),
   logs: z.array(LosslessExportLogSchema)

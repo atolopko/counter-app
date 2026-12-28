@@ -83,7 +83,8 @@ Stores each user's counters. Strictly owned by `user_id`.
 | `user_id` | `UUID` | `NOT NULL REFERENCES users(id) ON DELETE CASCADE` | Strict ownership key |
 | `name` | `TEXT` | `NOT NULL` | Counter title (1–160 chars) |
 | `current_count` | `INT` | `NOT NULL DEFAULT 0` | Cached total, transactionally synchronized with `event_logs` |
-| `last_increment_amount` | `INT` | `NOT NULL DEFAULT 10 CHECK (last_increment_amount > 0)` | Default quick-increment step |
+| `last_increment_amount` | `INT` | `NOT NULL DEFAULT 10 CHECK (last_increment_amount > 0)` | Current/default increment amount applied by the main increment button |
+| `increment_step` | `INT` | `NOT NULL DEFAULT 1 CHECK (increment_step > 0)` | Step amount used by the `Step -` / `Step +` controls to adjust `last_increment_amount` |
 | `is_expanded` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | UI card expand/collapse state |
 | `sort_order` | `INT` | `NOT NULL DEFAULT 0` | Display ordering |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | |
@@ -155,9 +156,9 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/counters?dayStartMs=<ms>` | Authenticated | Lists caller's counters with `addedToday` and `latestLog`. |
-| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `isExpanded`, `sortOrder`). Returns `201`. |
+| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `incrementStep`, `isExpanded`, `sortOrder`). Returns `201`. |
 | `GET` | `/api/v1/counters/:id?dayStartMs=<ms>` | Authenticated | Returns a single counter summary owned by caller (`404` otherwise). |
-| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `isExpanded`, or `sortOrder`. |
+| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `incrementStep`, `isExpanded`, or `sortOrder`. |
 | `DELETE` | `/api/v1/counters/:id` | Authenticated | Deletes counter and cascades its `event_logs`. Returns `204`. |
 | `POST` | `/api/v1/counters/:id/increment` | Authenticated | Atomically adds an event log (`amount`, optional `timestampMs`, optional `Idempotency-Key` / `idempotencyKey` / `clientEventId`) and updates `current_count`. |
 | `POST` | `/api/v1/counters/:id/undo` | Authenticated | Removes the latest event log by `(occurred_at DESC, seq DESC)` and recalculates `current_count`. |
