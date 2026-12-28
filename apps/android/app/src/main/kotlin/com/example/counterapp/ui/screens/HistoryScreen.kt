@@ -1,6 +1,5 @@
 package com.example.counterapp.ui.screens
 
-import android.graphics.Paint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -54,23 +52,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.ui.HistoryBucket
 import com.example.counterapp.ui.HistoryRange
 import com.example.counterapp.ui.HistoryViewModel
-import com.patrykandpatrick.vico.compose.axis.horizontal.rememberBottomAxis
-import com.patrykandpatrick.vico.compose.axis.vertical.rememberStartAxis
-import com.patrykandpatrick.vico.compose.chart.Chart
-import com.patrykandpatrick.vico.compose.chart.column.columnChart
-import com.patrykandpatrick.vico.compose.chart.scroll.rememberChartScrollSpec
-import com.patrykandpatrick.vico.compose.component.lineComponent
-import com.patrykandpatrick.vico.compose.component.textComponent
-import com.patrykandpatrick.vico.core.axis.AxisItemPlacer
-import com.patrykandpatrick.vico.core.axis.AxisPosition
-import com.patrykandpatrick.vico.core.axis.formatter.AxisValueFormatter
-import com.patrykandpatrick.vico.core.chart.column.ColumnChart
-import com.patrykandpatrick.vico.core.chart.layout.HorizontalLayout
+import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.components.HistoryChart
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -89,10 +76,10 @@ fun HistoryScreen(
     val errorMessage by viewModel.errorMessage.collectAsState()
     val windowAggregation by viewModel.windowAggregation.collectAsState()
     val selectedRange by viewModel.selectedRange.collectAsState()
+    val chartMode by viewModel.chartMode.collectAsState()
+    val chartPoints by viewModel.chartPoints.collectAsState()
     val canGoNext by viewModel.canGoNext.collectAsState()
     var editingLog by remember { mutableStateOf<CloudEventLog?>(null) }
-
-    val buckets = windowAggregation.buckets
 
     Scaffold(
         topBar = {
@@ -131,11 +118,11 @@ fun HistoryScreen(
                 )
             }
 
-            // Fixed Top Panel: Range selector and Graph
+            // Fixed Top Panel: Range selector, Window nav, Mode toggle, and Graph
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 SingleChoiceSegmentedButtonRow(
@@ -194,80 +181,66 @@ fun HistoryScreen(
                     }
                 }
 
-                if (buckets.isNotEmpty()) {
-                    val xAxisValueFormatter = remember(buckets) {
-                        AxisValueFormatter<AxisPosition.Horizontal.Bottom> { value, _ ->
-                            val index = value.toInt()
-                            if (index in buckets.indices) {
-                                buckets[index].axisLabel
-                            } else {
-                                ""
-                            }
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .width(200.dp)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                ) {
+                    ChartMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = chartMode == mode,
+                            onClick = { viewModel.setChartMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = ChartMode.entries.size
+                            ),
+                            icon = {}
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
+                }
 
-                    val yAxisValueFormatter = remember {
-                        AxisValueFormatter<AxisPosition.Vertical.Start> { value, _ ->
-                            value.toInt().toString()
-                        }
-                    }
+                val hasNoWindowData = chartPoints.isEmpty() ||
+                    (windowAggregation.windowLogs.isEmpty() && windowAggregation.openingCount == 0)
 
-                    val xAxisSpacing = when {
-                        buckets.size > 16 -> 4
-                        buckets.size > 8 -> 2
-                        else -> 1
-                    }
-
-                    Chart(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(250.dp)
-                            .padding(top = 8.dp),
-                        chart = columnChart(
-                            columns = listOf(
-                                lineComponent(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                    shape = CircleShape
-                                ),
-                                lineComponent(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape
-                                )
-                            ),
-                            mergeMode = ColumnChart.MergeMode.Stack
-                        ),
-                        chartModelProducer = viewModel.modelProducer,
-                        startAxis = rememberStartAxis(
-                            valueFormatter = yAxisValueFormatter,
-                            itemPlacer = AxisItemPlacer.Vertical.default(maxItemCount = 6)
-                        ),
-                        bottomAxis = rememberBottomAxis(
-                            label = textComponent(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textSize = 8.sp,
-                                textAlign = Paint.Align.CENTER
-                            ),
-                            labelRotationDegrees = -45f,
-                            valueFormatter = xAxisValueFormatter,
-                            itemPlacer = AxisItemPlacer.Horizontal.default(spacing = xAxisSpacing)
-                        ),
-                        horizontalLayout = HorizontalLayout.Segmented,
-                        chartScrollSpec = rememberChartScrollSpec(isScrollEnabled = false),
-                        isZoomEnabled = false
-                    )
-                } else {
+                if (isLoading && logs.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .height(250.dp)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .height(220.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (isLoading) {
-                            CircularProgressIndicator()
-                        } else {
-                            Text("No data for this range")
-                        }
+                        CircularProgressIndicator()
                     }
+                } else if (hasNoWindowData) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No data for this period",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    HistoryChart(
+                        points = chartPoints,
+                        mode = chartMode,
+                        goalLines = emptyList(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                    )
                 }
             }
 
