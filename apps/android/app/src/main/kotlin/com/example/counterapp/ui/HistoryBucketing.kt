@@ -90,7 +90,7 @@ fun computeHistoryWindow(
 
     val startMs = startDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
     val endExclusiveMs = endDate.plusDays(1L).atStartOfDay(zoneId).toInstant().toEpochMilli()
-    val label = formatWindowLabel(range, startDate, endDate, locale)
+    val label = formatWindowLabel(range, startDate, endDate, today, locale)
 
     return HistoryWindow(
         range = range,
@@ -313,9 +313,17 @@ private fun formatWindowLabel(
     range: HistoryRange,
     startDate: LocalDate,
     endDate: LocalDate,
+    today: LocalDate,
     locale: Locale
 ): String = when (range) {
-    HistoryRange.DAY -> endDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale))
+    HistoryRange.DAY -> {
+        val monthDayYear = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
+        when (endDate) {
+            today -> "Today · ${endDate.format(monthDayYear)}"
+            today.minusDays(1L) -> "Yesterday · ${endDate.format(monthDayYear)}"
+            else -> endDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale))
+        }
+    }
     HistoryRange.WEEK, HistoryRange.FOUR_WEEKS, HistoryRange.QUARTER -> {
         val monthDay = DateTimeFormatter.ofPattern("MMM d", locale)
         val monthDayYear = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)

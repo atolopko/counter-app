@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -42,13 +43,26 @@ class HistoryViewModel(
     private val _selectedRange = MutableStateFlow(HistoryRange.WEEK)
     val selectedRange: StateFlow<HistoryRange> = _selectedRange.asStateFlow()
 
+    private val _windowOffset = MutableStateFlow(0)
+    val windowOffset: StateFlow<Int> = _windowOffset.asStateFlow()
+
+    val canGoNext: StateFlow<Boolean> = _windowOffset
+        .map { it < 0 }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false
+        )
+
     val windowAggregation: StateFlow<HistoryWindowAggregation> = combine(
         _logs,
-        _selectedRange
-    ) { allLogs, range ->
+        _selectedRange,
+        _windowOffset
+    ) { allLogs, range, offset ->
         val window = computeHistoryWindow(
             range = range,
             today = todayProvider(),
+            windowOffset = offset,
             zoneId = zoneId
         )
         aggregateHistoryWindow(
@@ -64,6 +78,7 @@ class HistoryViewModel(
             window = computeHistoryWindow(
                 range = HistoryRange.WEEK,
                 today = todayProvider(),
+                windowOffset = 0,
                 zoneId = zoneId
             ),
             zoneId = zoneId
@@ -119,6 +134,15 @@ class HistoryViewModel(
 
     fun setRange(range: HistoryRange) {
         _selectedRange.value = range
+        _windowOffset.value = 0
+    }
+
+    fun previousWindow() {
+        _windowOffset.value -= 1
+    }
+
+    fun nextWindow() {
+        _windowOffset.value = (_windowOffset.value + 1).coerceAtMost(0)
     }
 
     fun updateLog(logId: String, newAmount: Int, newTimestamp: Long) {

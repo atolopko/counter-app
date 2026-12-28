@@ -21,7 +21,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -141,6 +143,146 @@ class HistoryViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
         assertNull(viewModel.errorMessage.value)
         assertEquals("Pullups", viewModel.counter.value?.name)
+    }
+
+    @Test
+    fun windowNavigation_stepsBackwardAndForwardClampsAtZeroAndResetsOnRangeChange() = runTest(testDispatcher) {
+        val tenDaysAgoMs = today.minusDays(10).atTime(12, 0).toInstant(zone).toEpochMilli()
+        val twoDaysAgoMs = today.minusDays(2).atTime(12, 0).toInstant(zone).toEpochMilli()
+        val todayMs = today.atTime(9, 0).toInstant(zone).toEpochMilli()
+
+        fakeRepo.counter = CloudCounter(id = "c-1", name = "Pullups", currentCount = 35)
+        fakeRepo.logs = mutableListOf(
+            CloudEventLog("l-3", "c-1", seq = 3, timestamp = todayMs, amountChanged = 15, resultingCount = 35),
+            CloudEventLog("l-2", "c-1", seq = 2, timestamp = twoDaysAgoMs, amountChanged = 10, resultingCount = 20),
+            CloudEventLog("l-1", "c-1", seq = 1, timestamp = tenDaysAgoMs, amountChanged = 10, resultingCount = 10)
+        )
+
+        val viewModel = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today }
+        )
+        val aggregationJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.windowAggregation.collect {}
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Initial state: offset 0, canGoNext = false
+        assertEquals(0, viewModel.windowOffset.value)
+        assertFalse(viewModel.canGoNext.value)
+        assertEquals(today, viewModel.windowAggregation.value.window.endDate)
+
+        // Calling nextWindow at offset 0 clamps at 0
+        viewModel.nextWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(0, viewModel.windowOffset.value)
+        assertFalse(viewModel.canGoNext.value)
+
+        // Step backward 1 week: should now include 10-days-ago log (l-1)
+        viewModel.previousWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-1, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(today.minusDays(7), viewModel.windowAggregation.value.window.endDate)
+        assertEquals(0, viewModel.windowAggregation.value.openingCount)
+        assertEquals(listOf("l-1"), viewModel.windowAggregation.value.windowLogs.map { it.id })
+        assertEquals(1, viewModel.windowAggregation.value.groupedLogRows.size)
+
+        // Step backward a second week: no logs in that period
+        viewModel.previousWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-2, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(today.minusDays(14), viewModel.windowAggregation.value.window.endDate)
+        assertTrue(viewModel.windowAggregation.value.groupedLogRows.isEmpty())
+
+        // Step forward once: offset -1, still canGoNext = true
+        viewModel.nextWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-1, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(listOf("l-1"), viewModel.windowAggregation.value.windowLogs.map { it.id })
+
+        // Step forward again: back to 0, canGoNext = false
+        viewModel.nextWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(0, viewModel.windowOffset.value)
+        assertFalse(viewModel.canGoNext.value)
+        assertEquals(today, viewModel.windowAggregation.value.window.endDate)
+
+        // Step backward then switch range: offset resets to 0 and canGoNext = false
+        viewModel.previousWindow()
+        viewModel.previousWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-2, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+
+        viewModel.setRange(HistoryRange.DAY)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(HistoryRange.DAY, viewModel.selectedRange.value)
+        assertEquals(0, viewModel.windowOffset.value)
+        assertFalse(viewModel.canGoNext.value)
+        assertEquals(today, viewModel.windowAggregation.value.window.endDate)
+
+        aggregationJob.cancel()
+    }
+
+    @Test
+    fun editAndDeleteLogInPastDayWindow_preservesWindowOffset() = runTest(testDispatcher) {
+        val twoDaysAgoMorningMs = today.minusDays(2).atTime(8, 0).toInstant(zone).toEpochMilli()
+        val twoDaysAgoEveningMs = today.minusDays(2).atTime(18, 0).toInstant(zone).toEpochMilli()
+        val todayMs = today.atTime(9, 0).toInstant(zone).toEpochMilli()
+
+        fakeRepo.counter = CloudCounter(id = "c-1", name = "Pullups", currentCount = 30)
+        fakeRepo.logs = mutableListOf(
+            CloudEventLog("l-3", "c-1", seq = 3, timestamp = todayMs, amountChanged = 15, resultingCount = 30),
+            CloudEventLog("l-2", "c-1", seq = 2, timestamp = twoDaysAgoEveningMs, amountChanged = 10, resultingCount = 15),
+            CloudEventLog("l-1", "c-1", seq = 1, timestamp = twoDaysAgoMorningMs, amountChanged = 5, resultingCount = 5)
+        )
+
+        val viewModel = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today }
+        )
+        val aggregationJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.windowAggregation.collect {}
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Navigate to DAY mode and step back 2 days
+        viewModel.setRange(HistoryRange.DAY)
+        viewModel.previousWindow()
+        viewModel.previousWindow()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(-2, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(today.minusDays(2), viewModel.windowAggregation.value.window.startDate)
+        assertEquals(listOf("l-2", "l-1"), viewModel.windowAggregation.value.windowLogs.map { it.id })
+
+        // Edit a log on that past day: windowOffset must stay -2
+        viewModel.updateLog("l-2", 20, twoDaysAgoEveningMs)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-2, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(today.minusDays(2), viewModel.windowAggregation.value.window.startDate)
+        assertEquals(20, viewModel.windowAggregation.value.windowLogs.first { it.id == "l-2" }.amountChanged)
+        assertEquals(25, viewModel.windowAggregation.value.windowLogs.first { it.id == "l-2" }.resultingCount)
+
+        // Delete a log on that past day: windowOffset must still stay -2
+        viewModel.deleteLog("l-1")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(-2, viewModel.windowOffset.value)
+        assertTrue(viewModel.canGoNext.value)
+        assertEquals(today.minusDays(2), viewModel.windowAggregation.value.window.startDate)
+        assertEquals(listOf("l-2"), viewModel.windowAggregation.value.windowLogs.map { it.id })
+        assertEquals(20, viewModel.windowAggregation.value.windowLogs.single().resultingCount)
+
+        aggregationJob.cancel()
     }
 
     private class FakeHistoryRepository : CloudCounterRepository(
