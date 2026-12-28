@@ -236,24 +236,3 @@ data class LosslessExportPayloadDto(
     val exportedAtMs: Long,
     val counters: List<LosslessExportCounterDto>
 )
-
-// =============================================================================
-// Legacy Text Import / Export
-// =============================================================================
-
-@Serializable
-data class TextImportRequestDto(
-    val text: String,
-    val timezoneOffsetMinutes: Int? = null
-)
-
-@Serializable
-data class TextImportResponseDto(
-    val importedByCounter: Map<String, Int>,
-    val totalLogsImported: Int
-)
-
-@Serializable
-data class TextExportResponseDto(
-    val text: String
-)

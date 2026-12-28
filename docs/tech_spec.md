@@ -188,8 +188,8 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 | `POST` | `/api/v1/migrations/import` | Authenticated | Idempotent bulk import from Android Room (`clientMigrationId` or `Idempotency-Key`). Returns `201` on first import, `200` with `idempotentReplay: true` on retries. |
 | `GET` | `/api/v1/export/json` | Authenticated | Exports all caller's counters and ordered event logs in lossless `schemaVersion: 1` JSON format. |
 | `POST` | `/api/v1/import/json` | Authenticated | Imports counters and event logs from a `schemaVersion: 1` lossless JSON backup. Returns `201`. |
-| `GET` | `/api/v1/export/text?timezoneOffsetMinutes=<int>` | Authenticated | Exports human-readable legacy text format. |
-| `POST` | `/api/v1/import/text` | Authenticated | Parses and imports legacy text format logs (`text`, optional `timezoneOffsetMinutes`). |
+
+> **Note**: Legacy date-only (`MM/DD/YY`) lossy text import/export has been removed from the API and Android app; richer export features will be provided in the future sibling web app (`apps/web`).
 
 ---
 

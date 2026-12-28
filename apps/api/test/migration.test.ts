@@ -8,7 +8,7 @@ import { runMigrations } from '../src/db/migrate.js';
 const ADMIN_EMAIL = 'admin@counterapp.local';
 const OTHER_EMAIL = 'other@counterapp.local';
 
-describe('Bulk Room Migration, Lossless JSON & Legacy Text IO (PGlite)', () => {
+describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
   let db: DbClient;
   let app: FastifyInstance;
 
@@ -181,63 +181,5 @@ describe('Bulk Room Migration, Lossless JSON & Legacy Text IO (PGlite)', () => {
     expect(
       otherBackup.counters[0].logs.map((l: { resultingCount: number }) => l.resultingCount)
     ).toEqual([15, 35, 45, 50]);
-  });
-
-  it('supports backwards-compatible legacy MM/DD/YY text export and import', async () => {
-    const exportedText = await app.inject({
-      method: 'GET',
-      url: '/api/v1/export/text',
-      headers: { 'x-dev-user-email': ADMIN_EMAIL }
-    });
-    expect(exportedText.statusCode).toBe(200);
-    const text: string = exportedText.json().text;
-    expect(text).toContain('Push-ups\n01/01/25 15\n01/02/25 20\n01/03/25 10 5');
-    expect(text).toContain('Meditation Minutes\n01/02/25 12');
-
-    // Import legacy text into OTHER_EMAIL (adds a brand new counter and merges into existing)
-    const legacyText = `
-Squats
-02/14/25 30 20
-02/15/25 25
-
-Meditation Minutes
-02/16/25 18
-`.trim();
-
-    const importRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/import/text',
-      headers: { 'x-dev-user-email': OTHER_EMAIL },
-      payload: { text: legacyText }
-    });
-    expect(importRes.statusCode).toBe(200);
-    expect(importRes.json()).toEqual({
-      importedByCounter: {
-        Squats: 3,
-        'Meditation Minutes': 1
-      },
-      totalLogsImported: 4
-    });
-
-    const otherCounters = await app.inject({
-      method: 'GET',
-      url: '/api/v1/counters',
-      headers: { 'x-dev-user-email': OTHER_EMAIL }
-    });
-    const squats = otherCounters.json().counters.find((c: { name: string }) => c.name === 'Squats');
-    const med = otherCounters
-      .json()
-      .counters.find((c: { name: string }) => c.name === 'Meditation Minutes');
-    expect(squats.currentCount).toBe(75); // 30 + 20 + 25
-    expect(med.currentCount).toBe(30); // 12 existing + 18 imported
-
-    // Rejects invalid text with no data lines
-    const invalidRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/import/text',
-      headers: { 'x-dev-user-email': OTHER_EMAIL },
-      payload: { text: 'Just a counter name with no dates' }
-    });
-    expect(invalidRes.statusCode).toBe(400);
   });
 });

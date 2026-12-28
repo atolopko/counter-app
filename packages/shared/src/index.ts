@@ -196,26 +196,6 @@ export const LosslessExportPayloadSchema = z.object({
 export type LosslessExportPayload = z.infer<typeof LosslessExportPayloadSchema>;
 
 // =============================================================================
-// Legacy Text Import / Export
-// =============================================================================
-export const TextImportRequestSchema = z.object({
-  text: z.string().min(1),
-  timezoneOffsetMinutes: z.number().int().min(-840).max(840).optional()
-});
-export type TextImportRequest = z.infer<typeof TextImportRequestSchema>;
-
-export const TextImportResponseDtoSchema = z.object({
-  importedByCounter: z.record(z.string(), z.number().int().nonnegative()),
-  totalLogsImported: z.number().int().nonnegative()
-});
-export type TextImportResponseDto = z.infer<typeof TextImportResponseDtoSchema>;
-
-export const TextExportResponseDtoSchema = z.object({
-  text: z.string()
-});
-export type TextExportResponseDto = z.infer<typeof TextExportResponseDtoSchema>;
-
-// =============================================================================
 // API Error Envelope
 // =============================================================================
 export const ApiErrorEnvelopeSchema = z.object({

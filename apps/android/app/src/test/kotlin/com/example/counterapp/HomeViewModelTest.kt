@@ -9,9 +9,7 @@ import com.example.counterapp.data.CloudIncrementResult
 import com.example.counterapp.data.CloudUndoResult
 import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
-import com.example.counterapp.ui.DataTransferFormat
 import com.example.counterapp.ui.HomeViewModel
-import com.example.counterapp.ui.ImportStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -120,44 +118,11 @@ class HomeViewModelTest {
         assertEquals("Squats", viewModel.counters.value[0].counter.name)
     }
 
-    @Test
-    fun supportsLosslessJsonAndLegacyTextExportAndImport() = runTest(testDispatcher) {
-        fakeRepo.jsonExportText = """{"schemaVersion":1,"counters":[]}"""
-        fakeRepo.legacyExportText = "Pushups\n01/01/26 10"
-
-        val viewModel = HomeViewModel(fakeRepo, dayStartMsProvider = { dayStartMs })
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // JSON Export
-        viewModel.exportData(DataTransferFormat.JSON)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(DataTransferFormat.JSON, viewModel.exportPayload.value?.format)
-        assertEquals(fakeRepo.jsonExportText, viewModel.exportPayload.value?.content)
-
-        // Text Export
-        viewModel.exportData(DataTransferFormat.TEXT)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(DataTransferFormat.TEXT, viewModel.exportPayload.value?.format)
-        assertEquals(fakeRepo.legacyExportText, viewModel.exportPayload.value?.content)
-
-        // JSON Import
-        viewModel.importData("""{"schemaVersion":1,"counters":[]}""", DataTransferFormat.JSON)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(ImportStatus.Success(mapOf("Pushups" to 2)), viewModel.importStatus.value)
-
-        // Text Import
-        viewModel.importData("Pushups\n01/01/26 10", DataTransferFormat.TEXT)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(ImportStatus.Success(mapOf("Pushups" to 1)), viewModel.importStatus.value)
-    }
-
     private class FakeCloudCounterRepository : CloudCounterRepository(
         apiClient = CounterApiClient(configProvider = { ServerConfig() })
     ) {
         var summaries = mutableListOf<CloudCounterSummary>()
         var fetchError: Exception? = null
-        var jsonExportText = "{}"
-        var legacyExportText = ""
 
         override suspend fun fetchCounters(dayStartMs: Long): List<CloudCounterSummary> {
             fetchError?.let { throw it }
@@ -202,15 +167,5 @@ class HomeViewModelTest {
             )
             return CloudUndoResult(counter = updatedCounter, undoneLog = undone)
         }
-
-        override suspend fun exportLosslessJson(): String = jsonExportText
-
-        override suspend fun importLosslessJson(jsonText: String): Map<String, Int> =
-            mapOf("Pushups" to 2)
-
-        override suspend fun exportLegacyText(): String = legacyExportText
-
-        override suspend fun importLegacyText(text: String): Map<String, Int> =
-            mapOf("Pushups" to 1)
     }
 }

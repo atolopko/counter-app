@@ -1,6 +1,6 @@
 # Count It! — Cloud-Synced Event & Counter Tracker
 
-Cloud-ready full-stack personal counter and event history tracker (**TypeScript Fastify 5 REST API**, **Native Kotlin Jetpack Compose Android App**, and shared **Zod/TypeScript contract package**) backed by **Neon PostgreSQL 16** and **Google Cloud Run**. Supports strict per-user data isolation, invite-only Firebase Google Sign-In, transactional event history with undo/edit/delete recomputation, lossless JSON & legacy text import/export, idempotent Room-to-Cloud migration for existing Android devices, and full request observability.
+Cloud-ready full-stack personal counter and event history tracker (**TypeScript Fastify 5 REST API**, **Native Kotlin Jetpack Compose Android App**, and shared **Zod/TypeScript contract package**) backed by **Neon PostgreSQL 16** and **Google Cloud Run**. Supports strict per-user data isolation, invite-only Firebase Google Sign-In, transactional event history with undo/edit/delete recomputation, lossless JSON backup/restore (with richer export planned for the future web app), idempotent Room-to-Cloud migration for existing Android devices, and full request observability.
 
 ### Monorepo Architecture
 - `apps/api/` — `@counter-app/api`: Fastify 5 + TypeScript REST API, SQL migrations (`apps/api/sql/`), Neon/PGlite DB layer, Swagger `/docs`, Prometheus `/metrics`, and Cloud Logging structured request logs.
@@ -177,7 +177,7 @@ psql "$DST_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
 | Test Suite | Command | What It Verifies |
 | :--- | :--- | :--- |
 | **Build & Typecheck** | `npm run build && npm run typecheck` | Compiles `@counter-app/shared` + `@counter-app/api` with strict TypeScript. |
-| **API Integration Suite** | `npm test` | Runs Vitest (`apps/api/test/api.integration.test.ts` & `migration.test.ts`) against real in-memory PostgreSQL 16 (PGlite): auth/allowlist, strict per-user isolation, counter CRUD, transactional increment/undo/edit/delete recomputation, idempotent bulk migration (`clientMigrationId`), lossless JSON & legacy text import/export, and metrics. |
+| **API Integration Suite** | `npm test` | Runs Vitest (`apps/api/test/api.integration.test.ts` & `migration.test.ts`) against real in-memory PostgreSQL 16 (PGlite): auth/allowlist, strict per-user isolation, counter CRUD, transactional increment/undo/edit/delete recomputation, idempotent bulk migration (`clientMigrationId`), lossless JSON backup/restore, and metrics. |
 | **Live Local E2E Smoke** | `E2E_BASE_URL=http://localhost:8080 E2E_DEV_EMAIL=atolopko@gmail.com npm run test:e2e` | Exercises a running local server (PGlite or Neon `dev`) end-to-end and auto-cleans temporary test records. |
 | **Live Cloud E2E Smoke** | `E2E_BASE_URL=https://counter-app-api-dev-vvcbu74mca-ue.a.run.app E2E_AUTH_TOKEN="<firebase_id_token>" npm run test:e2e` | Exercises live Cloud Run `dev` or `prod` with a real Firebase Google ID token and auto-cleans test records. |
 | **Android Unit Tests & APK** | `(cd apps/android && JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin)` | Runs JVM unit tests (ViewModels, API client, Room migration coordinator, Dev Mode config), compiles instrumented tests, and builds the debug APK. |
@@ -413,6 +413,7 @@ The monorepo is intentionally structured so a sibling React/Vite web client (`ap
 - **Shared Contracts**: Import Zod schemas and TypeScript DTOs directly from `@counter-app/shared` (`packages/shared/src/index.ts`).
 - **CORS & Auth Ready**: `apps/api` already supports `CORS_ORIGINS` (defaulting to `http://localhost:5173,http://localhost:3000`) and shares Firebase project `counter-app-202612` for Google Sign-In.
 - **Same-Origin Hosting**: Add `firebase.json` hosting targets (`dev` and `prod`) rewriting `/api/**` to Cloud Run services `counter-app-api-dev` and `counter-app-api-prod`—identical to the HomeStock deployment pattern.
+- **Richer Export & Reporting**: Data export workflows (beyond the lossless JSON API endpoints) will be provided in the future web app rather than in the Android app.
 
 ---
 
