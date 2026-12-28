@@ -22,20 +22,114 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-fun buildGoalLines(counter: CloudCounter?): List<ChartGoalLine> {
+fun buildGoalLines(
+    counter: CloudCounter?,
+    allLogs: List<CloudEventLog>,
+    window: HistoryWindow,
+    mode: ChartMode,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): List<ChartGoalLine> {
     if (counter == null) return emptyList()
-    return buildList {
-        counter.dailyGoal?.takeIf { it > 0 }?.let {
-            add(ChartGoalLine(label = "Daily", value = it, color = GoalColors.Daily))
+
+    return when (mode) {
+        ChartMode.DELTA -> buildList {
+            when (window.range) {
+                HistoryRange.DAY -> Unit
+                HistoryRange.WEEK -> counter.dailyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Daily", value = it, color = GoalColors.Daily, isPrimary = true))
+                }
+                HistoryRange.FOUR_WEEKS, HistoryRange.QUARTER -> counter.weeklyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Weekly", value = it, color = GoalColors.Weekly, isPrimary = true))
+                }
+                HistoryRange.YEAR -> counter.monthlyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Monthly", value = it, color = GoalColors.Monthly, isPrimary = true))
+                }
+            }
         }
-        counter.weeklyGoal?.takeIf { it > 0 }?.let {
-            add(ChartGoalLine(label = "Weekly", value = it, color = GoalColors.Weekly))
-        }
-        counter.monthlyGoal?.takeIf { it > 0 }?.let {
-            add(ChartGoalLine(label = "Monthly", value = it, color = GoalColors.Monthly))
-        }
-        counter.yearlyGoal?.takeIf { it > 0 }?.let {
-            add(ChartGoalLine(label = "Yearly", value = it, color = GoalColors.Yearly))
+
+        ChartMode.CUMULATIVE -> {
+            val anchor = window.endDate
+            fun cumulativeThreshold(periodStartDate: LocalDate, goal: Int): Int {
+                val baseline = closingCountBefore(periodStartDate, allLogs, zoneId)
+                return (baseline.toLong() + goal.toLong())
+                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+                    .toInt()
+            }
+
+            buildList {
+                fun addDaily(isPrimary: Boolean) {
+                    counter.dailyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Daily",
+                                value = cumulativeThreshold(anchor, goal),
+                                color = GoalColors.Daily,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addWeekly(isPrimary: Boolean) {
+                    counter.weeklyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Weekly",
+                                value = cumulativeThreshold(anchor.minusDays(6L), goal),
+                                color = GoalColors.Weekly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addMonthly(isPrimary: Boolean) {
+                    counter.monthlyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Monthly",
+                                value = cumulativeThreshold(anchor.withDayOfMonth(1), goal),
+                                color = GoalColors.Monthly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addYearly(isPrimary: Boolean) {
+                    counter.yearlyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Yearly",
+                                value = cumulativeThreshold(anchor.withDayOfYear(1), goal),
+                                color = GoalColors.Yearly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                when (window.range) {
+                    HistoryRange.DAY -> {
+                        addDaily(isPrimary = true)
+                        addWeekly(isPrimary = false)
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.WEEK -> {
+                        addWeekly(isPrimary = true)
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.FOUR_WEEKS, HistoryRange.QUARTER -> {
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.YEAR -> {
+                        addYearly(isPrimary = true)
+                    }
+                }
+            }
         }
     }
 }
@@ -116,13 +210,24 @@ class HistoryViewModel(
             initialValue = windowAggregation.value.toChartPoints()
         )
 
-    val goalLines: StateFlow<List<ChartGoalLine>> = _counter
-        .map { buildGoalLines(it) }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList()
+    val goalLines: StateFlow<List<ChartGoalLine>> = combine(
+        _counter,
+        _logs,
+        windowAggregation,
+        _chartMode
+    ) { counter, allLogs, aggregation, mode ->
+        buildGoalLines(
+            counter = counter,
+            allLogs = allLogs,
+            window = aggregation.window,
+            mode = mode,
+            zoneId = zoneId
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
 
     init {
         refresh()

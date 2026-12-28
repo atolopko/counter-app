@@ -102,6 +102,24 @@ fun computeHistoryWindow(
     )
 }
 
+/**
+ * Returns the cumulative count from the last log strictly before [date]'s local midnight
+ * when ordered by `(timestamp, seq, id)`, or `0` if no such log exists.
+ */
+fun closingCountBefore(
+    date: LocalDate,
+    allLogs: List<CloudEventLog>,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): Int {
+    if (allLogs.isEmpty()) return 0
+    val cutoffMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+    return allLogs
+        .asSequence()
+        .filter { it.timestamp < cutoffMs }
+        .maxWithOrNull(compareBy<CloudEventLog>({ it.timestamp }, { it.seq }, { it.id }))
+        ?.resultingCount ?: 0
+}
+
 fun aggregateHistoryWindow(
     allLogs: List<CloudEventLog>,
     window: HistoryWindow,
