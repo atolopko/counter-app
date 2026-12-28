@@ -1,0 +1,187 @@
+package com.example.counterapp
+
+import androidx.compose.ui.graphics.Color
+import com.example.counterapp.ui.components.ChartGoalLine
+import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.components.ChartYAxisScale
+import com.example.counterapp.ui.components.computeXAxisLabelIndices
+import com.example.counterapp.ui.components.computeYAxisScale
+import com.example.counterapp.ui.components.filterVisibleGoalLines
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryChartTest {
+
+    @Test
+    fun computeYAxisScale_cumulativeModeUsesExactWindowBoundsWithoutForcingZero() {
+        val scale = computeYAxisScale(
+            values = listOf(1200, 1215, 1240, 1260),
+            mode = ChartMode.CUMULATIVE
+        )
+
+        assertEquals(1200, scale.minY)
+        assertEquals(1260, scale.maxY)
+        assertEquals(listOf(1200, 1215, 1230, 1245, 1260), scale.ticks)
+    }
+
+    @Test
+    fun computeYAxisScale_deltaModeUsesExactWindowBoundsForPositiveMixedAndNegative() {
+        val allPositive = computeYAxisScale(
+            values = listOf(5, 10, 25),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(5, allPositive.minY)
+        assertEquals(25, allPositive.maxY)
+        assertEquals(5, allPositive.ticks.first())
+        assertEquals(25, allPositive.ticks.last())
+        assertStrictlyIncreasing(allPositive.ticks)
+
+        val withZero = computeYAxisScale(
+            values = listOf(0, 0, 10, 25),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(0, withZero.minY)
+        assertEquals(25, withZero.maxY)
+        assertEquals(0, withZero.ticks.first())
+        assertEquals(25, withZero.ticks.last())
+        assertStrictlyIncreasing(withZero.ticks)
+
+        val mixedSign = computeYAxisScale(
+            values = listOf(-15, 0, 10),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(-15, mixedSign.minY)
+        assertEquals(10, mixedSign.maxY)
+        assertEquals(-15, mixedSign.ticks.first())
+        assertEquals(10, mixedSign.ticks.last())
+        assertStrictlyIncreasing(mixedSign.ticks)
+
+        val allNegative = computeYAxisScale(
+            values = listOf(-20, -10, -5),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(-20, allNegative.minY)
+        assertEquals(-5, allNegative.maxY)
+        assertEquals(-20, allNegative.ticks.first())
+        assertEquals(-5, allNegative.ticks.last())
+        assertStrictlyIncreasing(allNegative.ticks)
+    }
+
+    @Test
+    fun computeYAxisScale_flatAndEdgeCasesNeverDivideByZeroAndProduceValidTicks() {
+        // Empty list
+        val emptyScale = computeYAxisScale(emptyList(), ChartMode.DELTA)
+        assertEquals(0, emptyScale.minY)
+        assertEquals(4, emptyScale.maxY)
+        assertEquals(listOf(0, 1, 2, 3, 4), emptyScale.ticks)
+
+        // All-zero flat window
+        val allZeroDelta = computeYAxisScale(listOf(0, 0, 0), ChartMode.DELTA)
+        assertEquals(0, allZeroDelta.minY)
+        assertEquals(4, allZeroDelta.maxY)
+        assertEquals(listOf(0, 1, 2, 3, 4), allZeroDelta.ticks)
+
+        val allZeroCumulative = computeYAxisScale(listOf(0, 0, 0), ChartMode.CUMULATIVE)
+        assertEquals(0, allZeroCumulative.minY)
+        assertEquals(4, allZeroCumulative.maxY)
+
+        // Non-zero flat window (e.g. historical count 500 with 0 new entries)
+        val flat500 = computeYAxisScale(listOf(500, 500, 500), ChartMode.CUMULATIVE)
+        assertEquals(450, flat500.minY)
+        assertEquals(550, flat500.maxY)
+        assertEquals(listOf(450, 475, 500, 525, 550), flat500.ticks)
+
+        // Small non-zero flat window (pad = max(1, 3 / 10) = 1)
+        val flat3 = computeYAxisScale(listOf(3, 3), ChartMode.DELTA)
+        assertEquals(2, flat3.minY)
+        assertEquals(4, flat3.maxY)
+        assertEquals(listOf(2, 3, 4), flat3.ticks)
+
+        // Negative flat window
+        val flatNeg = computeYAxisScale(listOf(-100, -100), ChartMode.DELTA)
+        assertEquals(-110, flatNeg.minY)
+        assertEquals(-90, flatNeg.maxY)
+        assertEquals(listOf(-110, -105, -100, -95, -90), flatNeg.ticks)
+
+        // Single value
+        val singleValue = computeYAxisScale(listOf(42), ChartMode.CUMULATIVE)
+        assertTrue(singleValue.minY < 42)
+        assertTrue(singleValue.maxY > 42)
+        assertTrue(42 in singleValue.ticks)
+        assertStrictlyIncreasing(singleValue.ticks)
+
+        // Tight non-flat spans: ticks are deduplicated and strictly increasing
+        val span1 = computeYAxisScale(listOf(10, 11), ChartMode.CUMULATIVE)
+        assertEquals(listOf(10, 11), span1.ticks)
+
+        val span2 = computeYAxisScale(listOf(10, 12), ChartMode.CUMULATIVE)
+        assertEquals(listOf(10, 11, 12), span2.ticks)
+
+        val span3 = computeYAxisScale(listOf(10, 13), ChartMode.CUMULATIVE)
+        assertEquals(listOf(10, 11, 12, 13), span3.ticks)
+    }
+
+    @Test
+    fun filterVisibleGoalLines_clipsOutOfRangeGoalsAndPreservesBounds() {
+        val scale = ChartYAxisScale(minY = 1200, maxY = 1260, ticks = listOf(1200, 1215, 1230, 1245, 1260))
+        val goals = listOf(
+            ChartGoalLine("Below", 1199, Color.Red),
+            ChartGoalLine("AtMin", 1200, Color.Green),
+            ChartGoalLine("Inside", 1235, Color.Blue),
+            ChartGoalLine("AtMax", 1260, Color.Yellow),
+            ChartGoalLine("Above", 1500, Color.Cyan)
+        )
+
+        val visible = filterVisibleGoalLines(goals, scale)
+
+        assertEquals(listOf("AtMin", "Inside", "AtMax"), visible.map { it.label })
+        assertEquals(1200, scale.minY)
+        assertEquals(1260, scale.maxY)
+    }
+
+    @Test
+    fun filterVisibleGoalLines_handlesNegativeScaleAndEmptyList() {
+        val negScale = ChartYAxisScale(minY = -20, maxY = -5, ticks = listOf(-20, -15, -10, -5))
+        val goals = listOf(
+            ChartGoalLine("TooLow", -25, Color.Red),
+            ChartGoalLine("InRange", -10, Color.Green),
+            ChartGoalLine("ZeroAbove", 0, Color.Blue)
+        )
+
+        assertEquals(listOf("InRange"), filterVisibleGoalLines(goals, negScale).map { it.label })
+        assertTrue(filterVisibleGoalLines(emptyList(), negScale).isEmpty())
+    }
+
+    @Test
+    fun computeXAxisLabelIndices_handlesVariousPointCountsWithoutOutOfBoundsOrOverflow() {
+        assertEquals(emptySet<Int>(), computeXAxisLabelIndices(pointCount = 0, maxLabels = 6))
+        assertEquals(emptySet<Int>(), computeXAxisLabelIndices(pointCount = 7, maxLabels = 0))
+        assertEquals(setOf(0), computeXAxisLabelIndices(pointCount = 1, maxLabels = 6))
+        assertEquals(setOf(0), computeXAxisLabelIndices(pointCount = 10, maxLabels = 1))
+        assertEquals(setOf(0, 9), computeXAxisLabelIndices(pointCount = 10, maxLabels = 2))
+        assertEquals(setOf(0, 1, 2, 3), computeXAxisLabelIndices(pointCount = 4, maxLabels = 7))
+        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6), computeXAxisLabelIndices(pointCount = 7, maxLabels = 7))
+
+        for (count in listOf(12, 13, 24, 25)) {
+            val indices = computeXAxisLabelIndices(pointCount = count, maxLabels = 6)
+            assertTrue("Expected <= 6 labels for count=$count, got $indices", indices.size <= 6)
+            assertTrue("Expected start index 0 for count=$count", 0 in indices)
+            assertTrue("Expected end index ${count - 1} for count=$count", (count - 1) in indices)
+            assertTrue(
+                "All indices must be in 0 until $count, got $indices",
+                indices.all { it in 0 until count }
+            )
+        }
+    }
+
+    private fun assertStrictlyIncreasing(ticks: List<Int>) {
+        assertTrue("Expected at least 2 ticks, got $ticks", ticks.size >= 2)
+        for (i in 1 until ticks.size) {
+            assertTrue(
+                "Expected strictly increasing ticks, got $ticks",
+                ticks[i] > ticks[i - 1]
+            )
+        }
+    }
+}

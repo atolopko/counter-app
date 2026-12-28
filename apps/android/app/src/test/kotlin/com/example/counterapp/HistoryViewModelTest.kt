@@ -9,6 +9,7 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.ui.HistoryRange
 import com.example.counterapp.ui.HistoryViewModel
+import com.example.counterapp.ui.components.ChartMode
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
@@ -283,6 +284,69 @@ class HistoryViewModelTest {
         assertEquals(20, viewModel.windowAggregation.value.windowLogs.single().resultingCount)
 
         aggregationJob.cancel()
+    }
+
+    @Test
+    fun chartModeDefaultsToDeltaTogglesCleanlyAndMapsChartPointsFromWindowAggregation() = runTest(testDispatcher) {
+        val tenDaysAgoMs = today.minusDays(10).atTime(12, 0).toInstant(zone).toEpochMilli()
+        val twoDaysAgoMs = today.minusDays(2).atTime(12, 0).toInstant(zone).toEpochMilli()
+        val todayMs = today.atTime(9, 0).toInstant(zone).toEpochMilli()
+
+        fakeRepo.counter = CloudCounter(id = "c-1", name = "Pullups", currentCount = 35)
+        fakeRepo.logs = mutableListOf(
+            CloudEventLog("l-3", "c-1", seq = 3, timestamp = todayMs, amountChanged = 15, resultingCount = 35),
+            CloudEventLog("l-2", "c-1", seq = 2, timestamp = twoDaysAgoMs, amountChanged = 10, resultingCount = 20),
+            CloudEventLog("l-1", "c-1", seq = 1, timestamp = tenDaysAgoMs, amountChanged = 10, resultingCount = 10)
+        )
+
+        val viewModel = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today }
+        )
+        val pointsJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.chartPoints.collect {}
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Default chart mode is DELTA
+        assertEquals(ChartMode.DELTA, viewModel.chartMode.value)
+
+        // Toggle to CUMULATIVE and verify it persists across range/window changes
+        viewModel.setChartMode(ChartMode.CUMULATIVE)
+        assertEquals(ChartMode.CUMULATIVE, viewModel.chartMode.value)
+
+        // Verify chartPoints match WEEK window buckets (7 daily buckets)
+        val weekPoints = viewModel.chartPoints.value
+        assertEquals(7, weekPoints.size)
+        assertEquals(0, weekPoints.first().delta)
+        assertEquals(10, weekPoints.first().cumulative)
+        assertEquals(10, weekPoints[4].delta) // 2 days ago (index 4 of 0..6)
+        assertEquals(20, weekPoints[4].cumulative)
+        assertEquals(15, weekPoints.last().delta)
+        assertEquals(35, weekPoints.last().cumulative)
+        assertEquals(
+            viewModel.windowAggregation.value.buckets.map { it.axisLabel },
+            weekPoints.map { it.label }
+        )
+
+        // Switch range to DAY and verify chartMode remains CUMULATIVE and chartPoints update to 24 hourly buckets
+        viewModel.setRange(HistoryRange.DAY)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(ChartMode.CUMULATIVE, viewModel.chartMode.value)
+        val dayPoints = viewModel.chartPoints.value
+        assertEquals(24, dayPoints.size)
+        assertEquals(20, dayPoints[0].cumulative)
+        assertEquals(15, dayPoints[9].delta)
+        assertEquals(35, dayPoints[9].cumulative)
+        assertEquals(35, dayPoints.last().cumulative)
+
+        // Toggle back to DELTA
+        viewModel.setChartMode(ChartMode.DELTA)
+        assertEquals(ChartMode.DELTA, viewModel.chartMode.value)
+
+        pointsJob.cancel()
     }
 
     private class FakeHistoryRepository : CloudCounterRepository(

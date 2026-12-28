@@ -6,8 +6,8 @@ import com.example.counterapp.data.ApiClientException
 import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudCounterRepository
 import com.example.counterapp.data.CloudEventLog
-import com.patrykandpatrick.vico.core.entry.ChartEntryModelProducer
-import com.patrykandpatrick.vico.core.entry.entryOf
+import com.example.counterapp.ui.components.ChartBucketPoint
+import com.example.counterapp.ui.components.ChartMode
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,8 +26,6 @@ class HistoryViewModel(
     private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
 ) : ViewModel() {
 
-    val modelProducer = ChartEntryModelProducer()
-
     private val _counter = MutableStateFlow<CloudCounter?>(null)
     val counter: StateFlow<CloudCounter?> = _counter.asStateFlow()
 
@@ -42,6 +40,9 @@ class HistoryViewModel(
 
     private val _selectedRange = MutableStateFlow(HistoryRange.WEEK)
     val selectedRange: StateFlow<HistoryRange> = _selectedRange.asStateFlow()
+
+    private val _chartMode = MutableStateFlow(ChartMode.DELTA)
+    val chartMode: StateFlow<ChartMode> = _chartMode.asStateFlow()
 
     private val _windowOffset = MutableStateFlow(0)
     val windowOffset: StateFlow<Int> = _windowOffset.asStateFlow()
@@ -85,21 +86,15 @@ class HistoryViewModel(
         )
     )
 
+    val chartPoints: StateFlow<List<ChartBucketPoint>> = windowAggregation
+        .map { aggregation -> aggregation.toChartPoints() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = windowAggregation.value.toChartPoints()
+        )
+
     init {
-        viewModelScope.launch {
-            windowAggregation.collect { aggregation ->
-                val buckets = aggregation.buckets
-                if (buckets.isNotEmpty()) {
-                    val openingSeries = buckets.mapIndexed { index, bucket ->
-                        entryOf(index.toFloat(), bucket.openingCount.toFloat())
-                    }
-                    val deltaSeries = buckets.mapIndexed { index, bucket ->
-                        entryOf(index.toFloat(), bucket.delta.toFloat())
-                    }
-                    modelProducer.setEntries(listOf(openingSeries, deltaSeries))
-                }
-            }
-        }
         refresh()
     }
 
@@ -135,6 +130,10 @@ class HistoryViewModel(
     fun setRange(range: HistoryRange) {
         _selectedRange.value = range
         _windowOffset.value = 0
+    }
+
+    fun setChartMode(mode: ChartMode) {
+        _chartMode.value = mode
     }
 
     fun previousWindow() {
@@ -183,4 +182,13 @@ class HistoryViewModel(
         is ApiClientException -> e.message
         else -> e.message?.takeIf { it.isNotBlank() } ?: "Request failed"
     }
+
+    private fun HistoryWindowAggregation.toChartPoints(): List<ChartBucketPoint> =
+        buckets.map { bucket ->
+            ChartBucketPoint(
+                label = bucket.axisLabel,
+                delta = bucket.delta,
+                cumulative = bucket.closingCount
+            )
+        }
 }
