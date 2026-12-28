@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,7 +73,7 @@ data class ChartYAxisScale(
  * - When `min == max`, pads symmetrically (`0..4` for `0`; `v ± max(1, |v| / 10)` for non-zero)
  *   so `maxY > minY` and coordinate mapping never divides by zero.
  */
-fun computeYAxisScale(values: List<Int>, mode: ChartMode): ChartYAxisScale {
+fun computeYAxisScale(values: List<Int>): ChartYAxisScale {
     if (values.isEmpty()) {
         return ChartYAxisScale(minY = 0, maxY = 4, ticks = listOf(0, 1, 2, 3, 4))
     }
@@ -150,6 +152,52 @@ fun computeXAxisLabelIndices(pointCount: Int, maxLabels: Int): Set<Int> {
     return indices
 }
 
+/**
+ * Resolves vertical top positions for right-edge goal label pills so close goal values
+ * do not overlap, while keeping all pills clamped within `[minTop, maxBottom]`.
+ */
+fun computeNonOverlappingPillTops(
+    desiredTops: List<Float>,
+    pillHeights: List<Float>,
+    minTop: Float,
+    maxBottom: Float,
+    minGap: Float
+): List<Float> {
+    if (desiredTops.isEmpty()) return emptyList()
+    val count = desiredTops.size
+    val resolved = FloatArray(count)
+    val sortedIndices = desiredTops.indices.sortedBy { desiredTops[it] }
+
+    // Forward pass: place top-to-bottom and nudge colliding lower pills downward
+    for (pos in sortedIndices.indices) {
+        val idx = sortedIndices[pos]
+        val height = pillHeights[idx]
+        val maxTop = (maxBottom - height).coerceAtLeast(minTop)
+        var top = desiredTops[idx].coerceIn(minTop, maxTop)
+        if (pos > 0) {
+            val prevIdx = sortedIndices[pos - 1]
+            val minAllowed = resolved[prevIdx] + pillHeights[prevIdx] + minGap
+            if (top < minAllowed) {
+                top = minAllowed.coerceAtMost(maxTop)
+            }
+        }
+        resolved[idx] = top
+    }
+
+    // Backward pass: if lower pills were clamped at maxBottom, nudge upper pills upward
+    for (pos in sortedIndices.size - 2 downTo 0) {
+        val idx = sortedIndices[pos]
+        val nextIdx = sortedIndices[pos + 1]
+        val maxAllowed = resolved[nextIdx] - minGap - pillHeights[idx]
+        if (resolved[idx] > maxAllowed) {
+            resolved[idx] = maxAllowed.coerceAtLeast(minTop)
+        }
+    }
+
+    return resolved.toList()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryChart(
     points: List<ChartBucketPoint>,
@@ -178,7 +226,7 @@ fun HistoryChart(
             ChartMode.CUMULATIVE -> points.map { it.cumulative }
         }
     }
-    val scale = remember(values, mode) { computeYAxisScale(values, mode) }
+    val scale = remember(values) { computeYAxisScale(values) }
     val visibleGoals = remember(goalLines, scale) { filterVisibleGoalLines(goalLines, scale) }
 
     val textMeasurer = rememberTextMeasurer()
@@ -204,12 +252,12 @@ fun HistoryChart(
 
     Column(modifier = modifier) {
         if (visibleGoals.isNotEmpty()) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 visibleGoals.forEach { goal ->
                     Row(
@@ -459,7 +507,7 @@ fun HistoryChart(
                 }
             }
 
-            // 4. Visible goal reference lines (dashed line + right-edge label pill)
+            // 4. Visible goal reference lines (dashed line + collision-avoiding right-edge label pills)
             if (visibleGoals.isNotEmpty()) {
                 val dashEffect = PathEffect.dashPathEffect(
                     intervals = floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
@@ -469,8 +517,9 @@ fun HistoryChart(
                 val pillPadH = 4.dp.toPx()
                 val pillPadV = 2.dp.toPx()
                 val pillRadius = 4.dp.toPx()
+                val pillMinGap = 2.dp.toPx()
 
-                visibleGoals.forEach { goal ->
+                val preparedPills = visibleGoals.map { goal ->
                     val goalY = yForValue(goal.value)
                     drawLine(
                         color = goal.color,
@@ -479,7 +528,6 @@ fun HistoryChart(
                         strokeWidth = goalStrokeWidth,
                         pathEffect = dashEffect
                     )
-
                     val badgeText = goal.label.ifBlank { numberFormat.format(goal.value) }
                     val badgeLayout = textMeasurer.measure(
                         text = badgeText,
@@ -488,14 +536,27 @@ fun HistoryChart(
                     )
                     val pillWidth = badgeLayout.size.width + pillPadH * 2f
                     val pillHeight = badgeLayout.size.height + pillPadV * 2f
-                    val pillLeft = (plotRight - pillWidth - 2.dp.toPx()).coerceAtLeast(plotLeft)
-                    val pillTop = (goalY - pillHeight / 2f)
+                    val desiredTop = (goalY - pillHeight / 2f)
                         .coerceIn(plotTop, (plotBottom - pillHeight).coerceAtLeast(plotTop))
+                    Triple(badgeLayout, Size(pillWidth, pillHeight), desiredTop)
+                }
+
+                val placedTops = computeNonOverlappingPillTops(
+                    desiredTops = preparedPills.map { it.third },
+                    pillHeights = preparedPills.map { it.second.height },
+                    minTop = plotTop,
+                    maxBottom = plotBottom,
+                    minGap = pillMinGap
+                )
+
+                preparedPills.forEachIndexed { index, (badgeLayout, pillSize, _) ->
+                    val pillLeft = (plotRight - pillSize.width - 2.dp.toPx()).coerceAtLeast(plotLeft)
+                    val pillTop = placedTops[index]
 
                     drawRoundRect(
                         color = surfaceColor.copy(alpha = 0.9f),
                         topLeft = Offset(pillLeft, pillTop),
-                        size = Size(pillWidth, pillHeight),
+                        size = pillSize,
                         cornerRadius = CornerRadius(pillRadius, pillRadius)
                     )
                     drawText(

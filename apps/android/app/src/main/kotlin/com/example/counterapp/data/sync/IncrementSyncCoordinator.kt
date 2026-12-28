@@ -79,6 +79,7 @@ class IncrementSyncCoordinator(
     private val activeDrainJobs: MutableMap<String, Job> = mutableMapOf()
     private val retryJobs: MutableMap<String, Job> = mutableMapOf()
     private val recentResolutions: LinkedHashMap<String, ItemResolution> = linkedMapOf()
+    private val drainCompletionVersionByScope: MutableMap<String, Long> = mutableMapOf()
 
     private val _statusByScope = MutableStateFlow<Map<String, SyncStatus>>(emptyMap())
 
@@ -110,6 +111,11 @@ class IncrementSyncCoordinator(
             queue.filter { it.scopeKey == scopeKey && it.counterId == counterId }
         }
 
+    fun getDrainCompletionVersion(scopeKey: String): Long =
+        synchronized(stateLock) {
+            drainCompletionVersionByScope[scopeKey] ?: 0L
+        }
+
     /**
      * Persists a new increment durably BEFORE returning or dispatching HTTP,
      * then immediately triggers async drain for [scopeKey].
@@ -131,7 +137,13 @@ class IncrementSyncCoordinator(
         )
         synchronized(stateLock) {
             queue.add(item)
-            persistLocked()
+            try {
+                persistLocked()
+            } catch (t: Throwable) {
+                queue.removeAt(queue.lastIndex)
+                updateStatusesLocked()
+                throw t
+            }
             val rt = runtimeStateLocked(scopeKey)
             rt.waitingRetry = false
             updateStatusesLocked()
@@ -303,6 +315,8 @@ class IncrementSyncCoordinator(
             mutexByScope.getOrPut(scopeKey) { Mutex() }
         }
         val currentJob = kotlin.coroutines.coroutineContext[Job]
+        var activeInFlightId: String? = null
+        var abnormalErrorMsg: String? = null
         try {
             mutex.withLock {
                 while (true) {
@@ -335,12 +349,14 @@ class IncrementSyncCoordinator(
                             rt.isDraining = true
                             rt.waitingRetry = false
                             inFlightIds.add(item.clientEventId)
+                            activeInFlightId = item.clientEventId
                             updateStatusesLocked()
                             item
                         }
                     } ?: return
 
                     val result = try {
+                        store.awaitPendingWrites()
                         Result.success(
                             repository.incrementCounter(
                                 counterId = nextItem.counterId,
@@ -352,6 +368,7 @@ class IncrementSyncCoordinator(
                     } catch (c: CancellationException) {
                         synchronized(stateLock) {
                             inFlightIds.remove(nextItem.clientEventId)
+                            activeInFlightId = null
                             val rt = runtimeStateLocked(scopeKey)
                             rt.isDraining = false
                             if (activeDrainJobs[scopeKey] === currentJob) {
@@ -368,11 +385,13 @@ class IncrementSyncCoordinator(
                         val incrementResult = result.getOrThrow()
                         synchronized(stateLock) {
                             inFlightIds.remove(nextItem.clientEventId)
+                            activeInFlightId = null
                             val removed = queue.removeAll { it.clientEventId == nextItem.clientEventId }
+                            recordResolutionLocked(nextItem.clientEventId, ItemResolution.SYNCED)
+                            bumpDrainCompletionVersionLocked(scopeKey)
                             if (removed) {
                                 persistLocked()
                             }
-                            recordResolutionLocked(nextItem.clientEventId, ItemResolution.SYNCED)
                             val rt = runtimeStateLocked(scopeKey)
                             rt.lastError = null
                             if (queue.none { it.scopeKey == scopeKey }) {
@@ -388,14 +407,16 @@ class IncrementSyncCoordinator(
                             val apiErr = error as ApiClientException
                             synchronized(stateLock) {
                                 inFlightIds.remove(nextItem.clientEventId)
+                                activeInFlightId = null
                                 val removed = queue.removeAll { it.clientEventId == nextItem.clientEventId }
-                                if (removed) {
-                                    persistLocked()
-                                }
                                 recordResolutionLocked(
                                     nextItem.clientEventId,
                                     ItemResolution.EVICTED_PERMANENT_ERROR
                                 )
+                                bumpDrainCompletionVersionLocked(scopeKey)
+                                if (removed) {
+                                    persistLocked()
+                                }
                                 val rt = runtimeStateLocked(scopeKey)
                                 if (queue.none { it.scopeKey == scopeKey }) {
                                     rt.isDraining = false
@@ -416,8 +437,10 @@ class IncrementSyncCoordinator(
                             val errorMsg = formatError(error)
                             var retryCountForBackoff = 1
                             var shouldScheduleRetry = false
+                            var shouldContinueDraining = false
                             synchronized(stateLock) {
                                 inFlightIds.remove(nextItem.clientEventId)
+                                activeInFlightId = null
                                 val idx = queue.indexOfFirst { it.clientEventId == nextItem.clientEventId }
                                 if (idx >= 0) {
                                     val updated = queue[idx].copy(
@@ -428,16 +451,33 @@ class IncrementSyncCoordinator(
                                     retryCountForBackoff = updated.retryCount
                                     persistLocked()
                                     shouldScheduleRetry = true
+                                    val rt = runtimeStateLocked(scopeKey)
+                                    rt.isDraining = false
+                                    rt.waitingRetry = true
+                                    rt.lastError = errorMsg
+                                    if (activeDrainJobs[scopeKey] === currentJob) {
+                                        activeDrainJobs.remove(scopeKey)
+                                    }
+                                    updateStatusesLocked()
+                                } else {
+                                    val hasRemaining = queue.any { it.scopeKey == scopeKey }
+                                    val rt = runtimeStateLocked(scopeKey)
+                                    if (hasRemaining) {
+                                        shouldContinueDraining = true
+                                        updateStatusesLocked()
+                                    } else {
+                                        rt.isDraining = false
+                                        rt.waitingRetry = false
+                                        rt.lastError = null
+                                        if (activeDrainJobs[scopeKey] === currentJob) {
+                                            activeDrainJobs.remove(scopeKey)
+                                        }
+                                        updateStatusesLocked()
+                                    }
                                 }
-                                val rt = runtimeStateLocked(scopeKey)
-                                rt.isDraining = false
-                                val hasRemaining = queue.any { it.scopeKey == scopeKey }
-                                rt.waitingRetry = hasRemaining
-                                rt.lastError = if (hasRemaining) errorMsg else null
-                                if (activeDrainJobs[scopeKey] === currentJob) {
-                                    activeDrainJobs.remove(scopeKey)
-                                }
-                                updateStatusesLocked()
+                            }
+                            if (shouldContinueDraining) {
+                                continue
                             }
                             if (shouldScheduleRetry && isScopeAllowedToDrain(scopeKey)) {
                                 scheduleRetry(scopeKey, retryCountForBackoff)
@@ -447,11 +487,23 @@ class IncrementSyncCoordinator(
                     }
                 }
             }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            abnormalErrorMsg = formatError(t)
         } finally {
             synchronized(stateLock) {
+                activeInFlightId?.let { inFlightIds.remove(it) }
+                val rt = runtimeStateLocked(scopeKey)
+                rt.isDraining = false
                 if (activeDrainJobs[scopeKey] === currentJob) {
                     activeDrainJobs.remove(scopeKey)
                 }
+                if (abnormalErrorMsg != null && queue.any { it.scopeKey == scopeKey }) {
+                    rt.waitingRetry = true
+                    rt.lastError = abnormalErrorMsg
+                }
+                updateStatusesLocked()
             }
         }
     }
@@ -486,6 +538,11 @@ class IncrementSyncCoordinator(
 
     private fun persistLocked() {
         store.saveAll(queue.toList())
+    }
+
+    private fun bumpDrainCompletionVersionLocked(scopeKey: String) {
+        drainCompletionVersionByScope[scopeKey] =
+            (drainCompletionVersionByScope[scopeKey] ?: 0L) + 1L
     }
 
     private fun recordResolutionLocked(clientEventId: String, resolution: ItemResolution) {
@@ -523,7 +580,7 @@ class IncrementSyncCoordinator(
     }
 
     companion object {
-        private val PERMANENT_CLIENT_ERROR_CODES = setOf(400, 404, 409)
+        private val PERMANENT_CLIENT_ERROR_CODES = setOf(400, 403, 404, 409, 422)
         private const val MAX_RESOLUTION_HISTORY = 128
     }
 }

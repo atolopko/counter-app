@@ -9,7 +9,7 @@ This document specifies the cloud architecture, PostgreSQL 16 schema, REST API c
 ```mermaid
 flowchart LR
   subgraph Clients
-    AND["Native Android App<br/>(Kotlin + Compose + Vico)<br/>com.example.counterapp"]
+    AND["Native Android App<br/>(Kotlin + Compose)<br/>com.example.counterapp"]
     WEB["Future Web App<br/>(apps/web · React + Vite)"]
   end
 
@@ -53,7 +53,7 @@ flowchart LR
 - **Scale-to-Zero**: Cloud Run services run with `min-instances=0`, `max-instances=2`, `1 vCPU`, `512Mi` memory. Startup runs SQL migrations idempotently before listening.
 - **Android Optimistic Outbox & Sync (`apps/android/.../data/sync/`)**:
   - Counter increments update UI state (`currentCount`, daily/weekly/monthly/yearly totals, and `latestLog`) immediately on tap and persist durably to `filesDir/pending_increments.json` via atomic temp-file-and-rename (`FilePendingIncrementStore`) before dispatching HTTP.
-  - `IncrementSyncCoordinator` drains queued items per active `(normalizedBaseUrl, authScope)` in single-flight FIFO order, sending each tap's exact `timestampMs` and stable `Idempotency-Key` (`clientEventId`), with bounded exponential backoff (`2s` → `4s` → `8s` → `16s` → `30s`) on transient errors and eviction + server reconciliation on permanent `400`/`404`/`409` errors.
+  - `IncrementSyncCoordinator` drains queued items per active `(normalizedBaseUrl, authScope)` in single-flight FIFO order, sending each tap's exact `timestampMs` and stable `Idempotency-Key` (`clientEventId`), with bounded exponential backoff (`2s` → `4s` → `8s` → `16s` → `30s`) on transient errors and eviction + server reconciliation on permanent `400`/`403`/`404`/`409`/`422` errors.
   - Strict scope isolation ensures `DEV`/Local queued writes never flush into `PROD` or another signed-in account, and `HomeScreen` surfaces sync state (`Saved`, `Syncing`, `PendingRetry`) via a top-bar cloud icon and status/retry dialog.
 
 ---

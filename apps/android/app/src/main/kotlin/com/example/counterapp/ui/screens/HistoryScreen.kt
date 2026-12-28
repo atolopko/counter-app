@@ -343,15 +343,15 @@ fun EditLogDialog(
     onConfirm: (Int, Long) -> Unit,
     onDelete: () -> Unit
 ) {
-    var amountText by remember { mutableStateOf(log.amountChanged.toString()) }
+    var amountText by remember(log.id, log.amountChanged) { mutableStateOf(log.amountChanged.toString()) }
     val zoneId = remember { ZoneId.systemDefault() }
     val formatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    var timestampText by remember {
-        mutableStateOf(
-            Instant.ofEpochMilli(log.timestamp).atZone(zoneId).format(formatter)
-        )
+    val initialTimestampText = remember(log.timestamp, zoneId) {
+        Instant.ofEpochMilli(log.timestamp).atZone(zoneId).format(formatter)
     }
-    var error by remember { mutableStateOf<String?>(null) }
+    var timestampText by remember(log.id, log.timestamp) { mutableStateOf(initialTimestampText) }
+    var amountError by remember { mutableStateOf<String?>(null) }
+    var timestampError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -360,21 +360,27 @@ fun EditLogDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = {
+                        amountText = it
+                        amountError = null
+                    },
                     label = { Text("Amount Changed") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    isError = amountError != null,
+                    supportingText = amountError?.let { err -> { Text(err) } }
                 )
                 TextField(
                     value = timestampText,
-                    onValueChange = { timestampText = it },
+                    onValueChange = {
+                        timestampText = it
+                        timestampError = null
+                    },
                     label = { Text("Timestamp (yyyy-MM-dd HH:mm)") },
                     modifier = Modifier.fillMaxWidth(),
-                    isError = error != null
+                    isError = timestampError != null,
+                    supportingText = timestampError?.let { err -> { Text(err) } }
                 )
-                if (error != null) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -414,21 +420,24 @@ fun EditLogDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val amount = amountText.toIntOrNull()
-                val parsedMs = try {
-                    LocalDateTime.parse(timestampText.trim(), formatter)
-                        .atZone(zoneId)
-                        .toInstant()
-                        .toEpochMilli()
-                } catch (_: Exception) {
-                    null
+                val amount = amountText.trim().toIntOrNull()
+                val trimmedTimestamp = timestampText.trim()
+                val parsedMs = if (trimmedTimestamp == initialTimestampText) {
+                    log.timestamp
+                } else {
+                    try {
+                        LocalDateTime.parse(trimmedTimestamp, formatter)
+                            .atZone(zoneId)
+                            .toInstant()
+                            .toEpochMilli()
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
 
-                if (amount == null) {
-                    error = "Invalid amount"
-                } else if (parsedMs == null) {
-                    error = "Invalid date format"
-                } else {
+                amountError = if (amount == null) "Invalid amount" else null
+                timestampError = if (parsedMs == null) "Invalid date format" else null
+                if (amount != null && parsedMs != null) {
                     onConfirm(amount, parsedMs)
                 }
             }) {

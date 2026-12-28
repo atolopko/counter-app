@@ -37,6 +37,7 @@ import com.example.counterapp.data.ServerConfigStore
 import com.example.counterapp.data.SharedPrefsServerConfigStore
 import com.example.counterapp.data.sync.FilePendingIncrementStore
 import com.example.counterapp.data.sync.IncrementSyncCoordinator
+import com.example.counterapp.data.sync.SyncStatus
 import com.example.counterapp.data.sync.resolveActiveSyncScopeKey
 import com.example.counterapp.ui.HistoryViewModel
 import com.example.counterapp.ui.HomeViewModel
@@ -46,10 +47,14 @@ import com.example.counterapp.ui.screens.HistoryScreen
 import com.example.counterapp.ui.screens.HomeScreen
 import com.example.counterapp.ui.theme.CounterAppTheme
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val HISTORY_FLUSH_TIMEOUT_MS = 2_000L
 
 private class AppContainer(appContext: Context) {
     val serverConfigStore: ServerConfigStore = SharedPrefsServerConfigStore(appContext)
@@ -59,20 +64,25 @@ private class AppContainer(appContext: Context) {
         idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
     )
     val cloudRepository = CloudCounterRepository(apiClient)
-    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val activeScopeProvider: () -> String? = {
+        resolveActiveSyncScopeKey(
+            serverConfig = serverConfigStore.load(),
+            signedInUser = authSessionManager.currentUser.value
+        )
+    }
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingStoreWriteExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "pending-increment-store-io").apply { isDaemon = true }
+    }
     private val pendingIncrementStore = FilePendingIncrementStore(
-        File(appContext.filesDir, "pending_increments.json")
+        file = File(appContext.filesDir, "pending_increments.json"),
+        writeExecutor = pendingStoreWriteExecutor
     )
     val syncCoordinator = IncrementSyncCoordinator(
         repository = cloudRepository,
         store = pendingIncrementStore,
         scope = syncScope,
-        activeScopeProvider = {
-            resolveActiveSyncScopeKey(
-                serverConfig = serverConfigStore.load(),
-                signedInUser = authSessionManager.currentUser.value
-            )
-        }
+        activeScopeProvider = activeScopeProvider
     )
 }
 
@@ -92,7 +102,8 @@ class MainActivity : ComponentActivity() {
                     cloudRepository = container.cloudRepository,
                     serverConfigStore = container.serverConfigStore,
                     authSessionManager = container.authSessionManager,
-                    syncCoordinator = container.syncCoordinator
+                    syncCoordinator = container.syncCoordinator,
+                    activeScopeKeyProvider = { container.activeScopeProvider().orEmpty() }
                 )
             }
         }
@@ -117,7 +128,13 @@ fun CounterAppRoot(
     cloudRepository: CloudCounterRepository,
     serverConfigStore: ServerConfigStore,
     authSessionManager: AuthSessionManager,
-    syncCoordinator: IncrementSyncCoordinator
+    syncCoordinator: IncrementSyncCoordinator,
+    activeScopeKeyProvider: () -> String = {
+        resolveActiveSyncScopeKey(
+            serverConfig = serverConfigStore.load(),
+            signedInUser = authSessionManager.currentUser.value
+        ).orEmpty()
+    }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -188,6 +205,7 @@ fun CounterAppRoot(
             cloudRepository = cloudRepository,
             syncCoordinator = syncCoordinator,
             activeScopeKey = activeScopeKey.orEmpty(),
+            activeScopeKeyProvider = activeScopeKeyProvider,
             serverConfig = serverConfig,
             signedInUser = signedInUser,
             onLongPressTitle = { showDevModeDialog = true },
@@ -218,6 +236,7 @@ fun AppNavigation(
     cloudRepository: CloudCounterRepository,
     syncCoordinator: IncrementSyncCoordinator,
     activeScopeKey: String,
+    activeScopeKeyProvider: () -> String = { activeScopeKey },
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
     onLongPressTitle: () -> Unit = {},
@@ -226,8 +245,6 @@ fun AppNavigation(
     onSignOut: () -> Unit = {}
 ) {
     val navController = rememberNavController()
-    val activeScopeRef = remember { mutableStateOf(activeScopeKey) }
-    activeScopeRef.value = activeScopeKey
 
     NavHost(navController = navController, startDestination = "home") {
         composable("home") {
@@ -238,7 +255,7 @@ fun AppNavigation(
                         return HomeViewModel(
                             repository = cloudRepository,
                             syncCoordinator = syncCoordinator,
-                            activeScopeKeyProvider = { activeScopeRef.value }
+                            activeScopeKeyProvider = activeScopeKeyProvider
                         ) as T
                     }
                 }
@@ -276,9 +293,14 @@ fun AppNavigation(
                             repository = cloudRepository,
                             counterId = counterId,
                             beforeLoadFlush = {
-                                val scopeKey = activeScopeRef.value
-                                if (scopeKey.isNotEmpty()) {
-                                    syncCoordinator.flushAndAwait(scopeKey)
+                                val scopeKey = activeScopeKeyProvider()
+                                if (scopeKey.isNotEmpty() &&
+                                    syncCoordinator.getPendingForCounter(scopeKey, counterId).isNotEmpty() &&
+                                    syncCoordinator.getSyncStatus(scopeKey) !is SyncStatus.PendingRetry
+                                ) {
+                                    withTimeoutOrNull(HISTORY_FLUSH_TIMEOUT_MS) {
+                                        syncCoordinator.flushAndAwait(scopeKey)
+                                    }
                                 }
                             }
                         ) as T

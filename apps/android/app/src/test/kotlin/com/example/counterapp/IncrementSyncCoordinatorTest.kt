@@ -13,6 +13,8 @@ import com.example.counterapp.data.sync.CancelPendingOutcome
 import com.example.counterapp.data.sync.FilePendingIncrementStore
 import com.example.counterapp.data.sync.InMemoryPendingIncrementStore
 import com.example.counterapp.data.sync.IncrementSyncCoordinator
+import com.example.counterapp.data.sync.PendingIncrement
+import com.example.counterapp.data.sync.PendingIncrementStore
 import com.example.counterapp.data.sync.PermanentSyncError
 import com.example.counterapp.data.sync.SyncStatus
 import com.example.counterapp.data.sync.buildSyncScopeKey
@@ -21,6 +23,7 @@ import com.example.counterapp.data.sync.resolveActiveSyncScopeKey
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -438,5 +441,166 @@ class IncrementSyncCoordinatorTest {
         advanceUntilIdle()
         assertEquals(listOf("evt-1"), repo.calls.map { it.idempotencyKey })
         assertEquals(CancelPendingOutcome.NonePending, coordinator.cancelLatestPendingForCounter("scope-1", "c-1"))
+    }
+
+    @Test
+    fun http403And422AreTreatedAsPermanentErrorsWithoutRetryingIndefinitely() = runTest {
+        val permanentErrors = mutableListOf<PermanentSyncError>()
+        val repo = ScriptedIncrementRepository().apply {
+            handler = { call ->
+                when (call.counterId) {
+                    "c-forbidden" -> throw ApiClientException(403, "ACCESS_DENIED", "Account disabled")
+                    "c-unprocessable" -> throw ApiClientException(422, "UNPROCESSABLE", "Invalid payload")
+                    else -> ScriptedIncrementRepository.defaultResult(call)
+                }
+            }
+        }
+        val store = InMemoryPendingIncrementStore()
+        var seq = 0
+        val coordinator = IncrementSyncCoordinator(
+            repository = repo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            idGenerator = { "evt-${++seq}" }
+        )
+        val errJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            coordinator.permanentErrors.collect { permanentErrors += it }
+        }
+
+        coordinator.enqueue("scope-1", "c-forbidden", 10, timestampMs = 1000L)
+        coordinator.enqueue("scope-1", "c-unprocessable", 5, timestampMs = 2000L)
+        coordinator.enqueue("scope-1", "c-ok", 1, timestampMs = 3000L)
+        advanceUntilIdle()
+
+        assertEquals(listOf(403, 422), permanentErrors.map { it.statusCode })
+        assertEquals(listOf("c-forbidden", "c-unprocessable", "c-ok"), repo.calls.map { it.counterId })
+        assertEquals(SyncStatus.Saved, coordinator.getSyncStatus("scope-1"))
+        assertTrue(store.loadAll().isEmpty())
+
+        errJob.cancel()
+    }
+
+    @Test
+    fun droppedInFlightItemThatFailsTransientlyDoesNotStrandSubsequentQueuedItems() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val repo = ScriptedIncrementRepository().apply {
+            handler = { call ->
+                if (call.counterId == "c-1") {
+                    gate.await()
+                    throw IOException("Network hiccup on deleted counter")
+                }
+                ScriptedIncrementRepository.defaultResult(call)
+            }
+        }
+        val store = InMemoryPendingIncrementStore()
+        var seq = 0
+        val coordinator = IncrementSyncCoordinator(
+            repository = repo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            idGenerator = { "evt-${++seq}" }
+        )
+
+        coordinator.enqueue("scope-1", "c-1", 10, timestampMs = 1000L)
+        coordinator.enqueue("scope-1", "c-2", 20, timestampMs = 2000L)
+        runCurrent()
+
+        // Drop c-1 while evt-1 is in-flight
+        coordinator.dropPendingForCounter("scope-1", "c-1")
+        // Release evt-1 to fail transiently -> drain loop must continue and flush c-2!
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("c-1", "c-2"), repo.calls.map { it.counterId })
+        assertEquals(SyncStatus.Saved, coordinator.getSyncStatus("scope-1"))
+        assertTrue(store.loadAll().isEmpty())
+    }
+
+    @Test
+    fun persistFailureRollsBackEnqueueAndNeverLeavesUiStuckInSyncingDuringDrain() = runTest {
+        var failNextSave = true
+        val flakyStore = object : PendingIncrementStore {
+            private var items: List<PendingIncrement> = emptyList()
+            override fun loadAll(): List<PendingIncrement> = items
+            override fun saveAll(items: List<PendingIncrement>) {
+                if (failNextSave) {
+                    throw IOException("Disk full")
+                }
+                this.items = items
+            }
+        }
+        val repo = ScriptedIncrementRepository()
+        val coordinator = IncrementSyncCoordinator(
+            repository = repo,
+            store = flakyStore,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            idGenerator = { "evt-1" }
+        )
+
+        // 1. Failing persist during enqueue rolls back queue and keeps status Saved
+        var threw = false
+        try {
+            coordinator.enqueue("scope-1", "c-1", 10, timestampMs = 1000L)
+        } catch (_: IOException) {
+            threw = true
+        }
+        assertTrue(threw)
+        assertTrue(coordinator.getPendingForScope("scope-1").isEmpty())
+        assertEquals(SyncStatus.Saved, coordinator.getSyncStatus("scope-1"))
+
+        // 2. Enqueue succeeds, then persist fails during drain -> status must NOT stay stuck in Syncing
+        failNextSave = false
+        val gate = CompletableDeferred<Unit>()
+        repo.handler = { call ->
+            gate.await()
+            throw IOException("Transient HTTP error")
+        }
+        coordinator.enqueue("scope-1", "c-1", 10, timestampMs = 2000L)
+        runCurrent()
+        assertEquals(SyncStatus.Syncing(1), coordinator.getSyncStatus("scope-1"))
+
+        failNextSave = true
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val status = coordinator.getSyncStatus("scope-1")
+        assertTrue("Expected PendingRetry instead of stuck Syncing, got $status", status is SyncStatus.PendingRetry)
+    }
+
+    @Test
+    fun fileStoreWithBackgroundExecutorPersistsDurablyBeforeHttpDispatch() = runTest {
+        val tempDir = Files.createTempDirectory("pending-store-async-test").toFile()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val queueFile = File(tempDir, "pending_increments.json")
+            var fileExistedAtHttpDispatch = false
+            val repo = ScriptedIncrementRepository().apply {
+                handler = { call ->
+                    fileExistedAtHttpDispatch = queueFile.exists()
+                    ScriptedIncrementRepository.defaultResult(call)
+                }
+            }
+            val store = FilePendingIncrementStore(queueFile, writeExecutor = executor)
+            val coordinator = IncrementSyncCoordinator(
+                repository = repo,
+                store = store,
+                scope = backgroundScope,
+                activeScopeProvider = { "scope-1" },
+                idGenerator = { "evt-async-1" }
+            )
+
+            coordinator.enqueue("scope-1", "c-1", 10, timestampMs = 1_700_000_000_000L)
+            coordinator.awaitCurrentDrain("scope-1")
+
+            assertTrue(fileExistedAtHttpDispatch)
+            assertEquals(SyncStatus.Saved, coordinator.getSyncStatus("scope-1"))
+            assertTrue(store.loadAll().isEmpty())
+        } finally {
+            executor.shutdownNow()
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class PeriodBoundaries(
     val dayStartMs: Long,
@@ -85,6 +86,9 @@ class HomeViewModel(
 
     private val _activeScopeKey = MutableStateFlow(activeScopeKeyProvider())
     private val lastServerLatestLogs = mutableMapOf<String, CloudEventLog?>()
+    private val counterUpdateGeneration = mutableMapOf<String, Long>()
+    private val counterConfirmedGeneration = mutableMapOf<String, Long>()
+    private val counterRollbackBase = mutableMapOf<String, CloudCounter>()
 
     private val _counters = MutableStateFlow<List<CounterUiModel>>(emptyList())
     val counters: StateFlow<List<CounterUiModel>> = _counters.asStateFlow()
@@ -123,6 +127,15 @@ class HomeViewModel(
 
                 val remainingPending = coordinator.getPendingForCounter(currentScope, event.item.counterId)
                 if (remainingPending.isEmpty()) {
+                    val currentItem = _counters.value.firstOrNull { it.counter.id == event.item.counterId }
+                    if (currentItem != null &&
+                        currentItem.counter.currentCount != event.result.counter.currentCount
+                    ) {
+                        // Server count diverged from optimistic state (e.g. concurrent fetch overlap
+                        // or multi-device edit): reconcile all 4 period totals from server truth.
+                        loadCounters(showLoading = false, clearError = false)
+                        return@collect
+                    }
                     val pendingLogId = pendingLogIdFor(event.item.clientEventId)
                     _counters.value = _counters.value.map { item ->
                         if (item.counter.id == event.item.counterId) {
@@ -179,7 +192,11 @@ class HomeViewModel(
         coordinator.flush(scopeKey)
     }
 
-    private suspend fun loadCounters(showLoading: Boolean, clearError: Boolean = true) {
+    private suspend fun loadCounters(
+        showLoading: Boolean,
+        clearError: Boolean = true,
+        reconciliationAttempt: Int = 0
+    ) {
         val scopeKey = activeScopeKeyProvider()
         _activeScopeKey.value = scopeKey
         if (showLoading) {
@@ -188,7 +205,17 @@ class HomeViewModel(
         if (clearError) {
             _errorMessage.value = null
         }
+        var needsReconciliation = false
         try {
+            withTimeoutOrNull(LOAD_DRAIN_WAIT_TIMEOUT_MS) {
+                coordinator.awaitCurrentDrain(scopeKey)
+            }
+            val drainVersionBefore = coordinator.getDrainCompletionVersion(scopeKey)
+            val pendingBeforeIds = coordinator
+                .getPendingForScope(scopeKey)
+                .map { it.clientEventId }
+                .toSet()
+
             val boundaries = periodBoundariesProvider()
             val summaries = repository.fetchCounters(
                 dayStartMs = boundaries.dayStartMs,
@@ -196,9 +223,9 @@ class HomeViewModel(
                 monthStartMs = boundaries.monthStartMs,
                 yearStartMs = boundaries.yearStartMs
             )
-            val pendingByCounter = coordinator
-                .getPendingForScope(scopeKey)
-                .groupBy { it.counterId }
+            val drainVersionAfter = coordinator.getDrainCompletionVersion(scopeKey)
+            val pendingAfter = coordinator.getPendingForScope(scopeKey)
+            val pendingByCounter = pendingAfter.groupBy { it.counterId }
 
             lastServerLatestLogs.clear()
             _counters.value = summaries.map { summary ->
@@ -216,12 +243,29 @@ class HomeViewModel(
                     applyOptimisticIncrement(acc, pending, boundaries)
                 }
             }
+
+            val pendingRemovedMidFetch = pendingBeforeIds.any { id ->
+                pendingAfter.none { it.clientEventId == id }
+            }
+            if ((drainVersionAfter != drainVersionBefore || pendingRemovedMidFetch) &&
+                reconciliationAttempt < MAX_RECONCILIATION_ATTEMPTS
+            ) {
+                needsReconciliation = true
+            }
         } catch (e: Exception) {
             _errorMessage.value = formatError(e)
         } finally {
             if (showLoading) {
                 _isLoading.value = false
             }
+        }
+
+        if (needsReconciliation) {
+            loadCounters(
+                showLoading = false,
+                clearError = false,
+                reconciliationAttempt = reconciliationAttempt + 1
+            )
         }
     }
 
@@ -270,12 +314,17 @@ class HomeViewModel(
         val scopeKey = activeScopeKeyProvider()
         _activeScopeKey.value = scopeKey
         val timestampMs = clock()
-        val pending = coordinator.enqueue(
-            scopeKey = scopeKey,
-            counterId = counter.id,
-            amount = amount,
-            timestampMs = timestampMs
-        )
+        val pending = try {
+            coordinator.enqueue(
+                scopeKey = scopeKey,
+                counterId = counter.id,
+                amount = amount,
+                timestampMs = timestampMs
+            )
+        } catch (e: Exception) {
+            _errorMessage.value = formatError(e)
+            return
+        }
         val boundaries = periodBoundariesProvider()
         _counters.value = _counters.value.map { item ->
             if (item.counter.id == counter.id) {
@@ -298,6 +347,12 @@ class HomeViewModel(
             yearlyGoal = counter.yearlyGoal?.takeIf { it > 0 }
         )
         val previousCounter = _counters.value.firstOrNull { it.counter.id == normalized.id }?.counter
+        val generation = (counterUpdateGeneration[normalized.id] ?: 0L) + 1L
+        counterUpdateGeneration[normalized.id] = generation
+        if (previousCounter != null && !counterRollbackBase.containsKey(normalized.id)) {
+            counterRollbackBase[normalized.id] = previousCounter
+        }
+
         _counters.value = _counters.value.map { item ->
             if (item.counter.id == normalized.id) {
                 item.copy(counter = normalized.copy(currentCount = item.counter.currentCount))
@@ -320,27 +375,35 @@ class HomeViewModel(
                     monthlyGoal = if (updateGoals) PatchField.Set(normalized.monthlyGoal) else PatchField.Unchanged,
                     yearlyGoal = if (updateGoals) PatchField.Set(normalized.yearlyGoal) else PatchField.Unchanged
                 )
-                val pendingDelta = coordinator
-                    .getPendingForCounter(scopeKey, normalized.id)
-                    .sumOf { it.amount }
+                val lastConfirmed = counterConfirmedGeneration[normalized.id] ?: 0L
+                if (generation > lastConfirmed) {
+                    counterConfirmedGeneration[normalized.id] = generation
+                    if (counterUpdateGeneration[normalized.id] != generation) {
+                        counterRollbackBase[normalized.id] = updated
+                    }
+                }
+                if (counterUpdateGeneration[normalized.id] != generation) {
+                    return@launch
+                }
+                counterRollbackBase.remove(normalized.id)
                 _counters.value = _counters.value.map { item ->
                     if (item.counter.id == normalized.id) {
-                        val preservedCount = if (pendingDelta != 0) {
-                            updated.currentCount + pendingDelta
-                        } else {
-                            item.counter.currentCount
-                        }
-                        item.copy(counter = updated.copy(currentCount = preservedCount))
+                        // PATCH /counters/:id never modifies current_count; always preserve live in-memory count.
+                        item.copy(counter = updated.copy(currentCount = item.counter.currentCount))
                     } else {
                         item
                     }
                 }
             } catch (e: Exception) {
-                if (previousCounter != null) {
+                if (counterUpdateGeneration[normalized.id] != generation) {
+                    return@launch
+                }
+                val rollbackTarget = counterRollbackBase.remove(normalized.id) ?: previousCounter
+                if (rollbackTarget != null) {
                     _counters.value = _counters.value.map { item ->
                         if (item.counter.id == normalized.id) {
                             item.copy(
-                                counter = previousCounter.copy(currentCount = item.counter.currentCount)
+                                counter = rollbackTarget.copy(currentCount = item.counter.currentCount)
                             )
                         } else {
                             item
@@ -357,26 +420,60 @@ class HomeViewModel(
         _activeScopeKey.value = scopeKey
         viewModelScope.launch {
             _errorMessage.value = null
-            when (val outcome = coordinator.cancelLatestPendingForCounter(scopeKey, counter.id)) {
-                is CancelPendingOutcome.CancelledLocally -> {
-                    reverseOptimisticIncrement(counter.id, outcome.cancelled, scopeKey)
-                    return@launch
-                }
-
-                is CancelPendingOutcome.InFlight -> {
-                    coordinator.awaitCurrentDrain(scopeKey)
-                    if (coordinator.cancelSpecificUnsent(scopeKey, outcome.item.clientEventId)) {
-                        reverseOptimisticIncrement(counter.id, outcome.item, scopeKey)
+            var shouldUndoOnServer = false
+            var attempts = 0
+            while (attempts < MAX_UNDO_LOCAL_ATTEMPTS) {
+                attempts += 1
+                when (val outcome = coordinator.cancelLatestPendingForCounter(scopeKey, counter.id)) {
+                    is CancelPendingOutcome.CancelledLocally -> {
+                        reverseOptimisticIncrement(counter.id, outcome.cancelled, scopeKey)
                         return@launch
                     }
-                    if (coordinator.getItemResolution(scopeKey, outcome.item.clientEventId) ==
-                        ItemResolution.EVICTED_PERMANENT_ERROR
-                    ) {
-                        return@launch
+
+                    is CancelPendingOutcome.InFlight -> {
+                        coordinator.awaitCurrentDrain(scopeKey)
+                        if (coordinator.cancelSpecificUnsent(scopeKey, outcome.item.clientEventId)) {
+                            reverseOptimisticIncrement(counter.id, outcome.item, scopeKey)
+                            return@launch
+                        }
+                        when (coordinator.getItemResolution(scopeKey, outcome.item.clientEventId)) {
+                            ItemResolution.EVICTED_PERMANENT_ERROR -> {
+                                return@launch
+                            }
+
+                            ItemResolution.STILL_PENDING_UNSENT -> {
+                                // Item transiently re-entered flight before cancellation; loop to re-await.
+                                continue
+                            }
+
+                            ItemResolution.SYNCED -> {
+                                if (coordinator.getPendingForCounter(scopeKey, counter.id).isEmpty()) {
+                                    shouldUndoOnServer = true
+                                    break
+                                } else {
+                                    // Newer pending increment arrived while awaiting; cancel that instead of server /undo.
+                                    continue
+                                }
+                            }
+
+                            ItemResolution.UNKNOWN -> {
+                                if (coordinator.getPendingForCounter(scopeKey, counter.id).isNotEmpty()) {
+                                    continue
+                                }
+                                return@launch
+                            }
+                        }
+                    }
+
+                    CancelPendingOutcome.NonePending -> {
+                        shouldUndoOnServer = true
+                        break
                     }
                 }
+            }
 
-                CancelPendingOutcome.NonePending -> Unit
+            if (!shouldUndoOnServer) {
+                return@launch
             }
 
             try {
@@ -399,14 +496,20 @@ class HomeViewModel(
         val scopeKey = activeScopeKeyProvider()
         _activeScopeKey.value = scopeKey
         val previous = _counters.value
+        val removedIndex = previous.indexOfFirst { it.counter.id == counter.id }
+        val removedItem = if (removedIndex >= 0) previous[removedIndex] else null
         _counters.value = previous.filterNot { it.counter.id == counter.id }
-        coordinator.dropPendingForCounter(scopeKey, counter.id)
         viewModelScope.launch {
             _errorMessage.value = null
             try {
                 repository.deleteCounter(counter.id)
+                coordinator.dropPendingForCounter(scopeKey, counter.id)
             } catch (e: Exception) {
-                _counters.value = previous
+                if (removedItem != null && _counters.value.none { it.counter.id == counter.id }) {
+                    val restored = _counters.value.toMutableList()
+                    restored.add(removedIndex.coerceIn(0, restored.size), removedItem)
+                    _counters.value = restored
+                }
                 _errorMessage.value = formatError(e)
             }
         }
@@ -498,6 +601,9 @@ class HomeViewModel(
 
     companion object {
         const val DEFAULT_SYNC_SCOPE = "default"
+        private const val LOAD_DRAIN_WAIT_TIMEOUT_MS = 2_000L
+        private const val MAX_RECONCILIATION_ATTEMPTS = 2
+        private const val MAX_UNDO_LOCAL_ATTEMPTS = 5
 
         fun defaultPeriodBoundaries(
             zoneId: ZoneId = ZoneId.systemDefault(),

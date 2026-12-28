@@ -2,8 +2,8 @@ package com.example.counterapp
 
 import androidx.compose.ui.graphics.Color
 import com.example.counterapp.ui.components.ChartGoalLine
-import com.example.counterapp.ui.components.ChartMode
 import com.example.counterapp.ui.components.ChartYAxisScale
+import com.example.counterapp.ui.components.computeNonOverlappingPillTops
 import com.example.counterapp.ui.components.computeXAxisLabelIndices
 import com.example.counterapp.ui.components.computeYAxisScale
 import com.example.counterapp.ui.components.filterVisibleGoalLines
@@ -14,10 +14,9 @@ import org.junit.Test
 class HistoryChartTest {
 
     @Test
-    fun computeYAxisScale_cumulativeModeUsesExactWindowBoundsWithoutForcingZero() {
+    fun computeYAxisScale_usesExactWindowBoundsWithoutForcingZero() {
         val scale = computeYAxisScale(
-            values = listOf(1200, 1215, 1240, 1260),
-            mode = ChartMode.CUMULATIVE
+            values = listOf(1200, 1215, 1240, 1260)
         )
 
         assertEquals(1200, scale.minY)
@@ -26,10 +25,9 @@ class HistoryChartTest {
     }
 
     @Test
-    fun computeYAxisScale_deltaModeUsesExactWindowBoundsForPositiveMixedAndNegative() {
+    fun computeYAxisScale_usesExactWindowBoundsForPositiveMixedAndNegative() {
         val allPositive = computeYAxisScale(
-            values = listOf(5, 10, 25),
-            mode = ChartMode.DELTA
+            values = listOf(5, 10, 25)
         )
         assertEquals(5, allPositive.minY)
         assertEquals(25, allPositive.maxY)
@@ -38,8 +36,7 @@ class HistoryChartTest {
         assertStrictlyIncreasing(allPositive.ticks)
 
         val withZero = computeYAxisScale(
-            values = listOf(0, 0, 10, 25),
-            mode = ChartMode.DELTA
+            values = listOf(0, 0, 10, 25)
         )
         assertEquals(0, withZero.minY)
         assertEquals(25, withZero.maxY)
@@ -48,8 +45,7 @@ class HistoryChartTest {
         assertStrictlyIncreasing(withZero.ticks)
 
         val mixedSign = computeYAxisScale(
-            values = listOf(-15, 0, 10),
-            mode = ChartMode.DELTA
+            values = listOf(-15, 0, 10)
         )
         assertEquals(-15, mixedSign.minY)
         assertEquals(10, mixedSign.maxY)
@@ -58,8 +54,7 @@ class HistoryChartTest {
         assertStrictlyIncreasing(mixedSign.ticks)
 
         val allNegative = computeYAxisScale(
-            values = listOf(-20, -10, -5),
-            mode = ChartMode.DELTA
+            values = listOf(-20, -10, -5)
         )
         assertEquals(-20, allNegative.minY)
         assertEquals(-5, allNegative.maxY)
@@ -71,54 +66,50 @@ class HistoryChartTest {
     @Test
     fun computeYAxisScale_flatAndEdgeCasesNeverDivideByZeroAndProduceValidTicks() {
         // Empty list
-        val emptyScale = computeYAxisScale(emptyList(), ChartMode.DELTA)
+        val emptyScale = computeYAxisScale(emptyList())
         assertEquals(0, emptyScale.minY)
         assertEquals(4, emptyScale.maxY)
         assertEquals(listOf(0, 1, 2, 3, 4), emptyScale.ticks)
 
         // All-zero flat window
-        val allZeroDelta = computeYAxisScale(listOf(0, 0, 0), ChartMode.DELTA)
-        assertEquals(0, allZeroDelta.minY)
-        assertEquals(4, allZeroDelta.maxY)
-        assertEquals(listOf(0, 1, 2, 3, 4), allZeroDelta.ticks)
-
-        val allZeroCumulative = computeYAxisScale(listOf(0, 0, 0), ChartMode.CUMULATIVE)
-        assertEquals(0, allZeroCumulative.minY)
-        assertEquals(4, allZeroCumulative.maxY)
+        val allZero = computeYAxisScale(listOf(0, 0, 0))
+        assertEquals(0, allZero.minY)
+        assertEquals(4, allZero.maxY)
+        assertEquals(listOf(0, 1, 2, 3, 4), allZero.ticks)
 
         // Non-zero flat window (e.g. historical count 500 with 0 new entries)
-        val flat500 = computeYAxisScale(listOf(500, 500, 500), ChartMode.CUMULATIVE)
+        val flat500 = computeYAxisScale(listOf(500, 500, 500))
         assertEquals(450, flat500.minY)
         assertEquals(550, flat500.maxY)
         assertEquals(listOf(450, 475, 500, 525, 550), flat500.ticks)
 
         // Small non-zero flat window (pad = max(1, 3 / 10) = 1)
-        val flat3 = computeYAxisScale(listOf(3, 3), ChartMode.DELTA)
+        val flat3 = computeYAxisScale(listOf(3, 3))
         assertEquals(2, flat3.minY)
         assertEquals(4, flat3.maxY)
         assertEquals(listOf(2, 3, 4), flat3.ticks)
 
         // Negative flat window
-        val flatNeg = computeYAxisScale(listOf(-100, -100), ChartMode.DELTA)
+        val flatNeg = computeYAxisScale(listOf(-100, -100))
         assertEquals(-110, flatNeg.minY)
         assertEquals(-90, flatNeg.maxY)
         assertEquals(listOf(-110, -105, -100, -95, -90), flatNeg.ticks)
 
         // Single value
-        val singleValue = computeYAxisScale(listOf(42), ChartMode.CUMULATIVE)
+        val singleValue = computeYAxisScale(listOf(42))
         assertTrue(singleValue.minY < 42)
         assertTrue(singleValue.maxY > 42)
         assertTrue(42 in singleValue.ticks)
         assertStrictlyIncreasing(singleValue.ticks)
 
         // Tight non-flat spans: ticks are deduplicated and strictly increasing
-        val span1 = computeYAxisScale(listOf(10, 11), ChartMode.CUMULATIVE)
+        val span1 = computeYAxisScale(listOf(10, 11))
         assertEquals(listOf(10, 11), span1.ticks)
 
-        val span2 = computeYAxisScale(listOf(10, 12), ChartMode.CUMULATIVE)
+        val span2 = computeYAxisScale(listOf(10, 12))
         assertEquals(listOf(10, 11, 12), span2.ticks)
 
-        val span3 = computeYAxisScale(listOf(10, 13), ChartMode.CUMULATIVE)
+        val span3 = computeYAxisScale(listOf(10, 13))
         assertEquals(listOf(10, 11, 12, 13), span3.ticks)
     }
 
@@ -173,6 +164,32 @@ class HistoryChartTest {
                 indices.all { it in 0 until count }
             )
         }
+    }
+
+    @Test
+    fun computeNonOverlappingPillTops_separatesCollidingPillsAndClampsWithinPlotBounds() {
+        // Two overlapping pills in the middle -> second nudged below first
+        val mid = computeNonOverlappingPillTops(
+            desiredTops = listOf(40f, 44f),
+            pillHeights = listOf(16f, 16f),
+            minTop = 0f,
+            maxBottom = 120f,
+            minGap = 2f
+        )
+        assertEquals(40f, mid[0], 0.01f)
+        assertEquals(58f, mid[1], 0.01f)
+
+        // Two colliding pills at the bottom edge -> first nudged upward so both stay in bounds
+        val bottom = computeNonOverlappingPillTops(
+            desiredTops = listOf(104f, 104f),
+            pillHeights = listOf(16f, 16f),
+            minTop = 0f,
+            maxBottom = 120f,
+            minGap = 2f
+        )
+        assertEquals(86f, bottom[0], 0.01f)
+        assertEquals(104f, bottom[1], 0.01f)
+        assertTrue(bottom[0] >= 0f && bottom[1] + 16f <= 120f)
     }
 
     private fun assertStrictlyIncreasing(ticks: List<Int>) {
