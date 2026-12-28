@@ -3,7 +3,9 @@ package com.example.counterapp
 import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.ApiClientException
 import com.example.counterapp.data.CounterApiClient
+import com.example.counterapp.data.CreateCounterRequestDto
 import com.example.counterapp.data.ServerConfig
+import com.example.counterapp.data.UpdateCounterRequestDto
 import com.example.counterapp.data.UpdateEventLogRequestDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -14,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -234,6 +237,55 @@ class CounterApiClientTest {
         assertTrue(seenPaths.contains("GET /api/v1/counters"))
         assertTrue(seenPaths.contains("POST /api/v1/counters/c1111111-1111-4111-8111-111111111111/undo"))
         assertTrue(seenPaths.contains("PATCH /api/v1/counters/c1111111-1111-4111-8111-111111111111/logs/l1111111-1111-4111-8111-111111111111"))
+    }
+
+    @Test
+    fun serializesAndDeserializesIncrementStepOnCreateAndUpdate() = runTest(testDispatcher) {
+        val bodies = mutableListOf<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                bodies += buf.readUtf8()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "POST" && path == "/api/v1/counters" -> {
+                        jsonResponse(
+                            chain,
+                            201,
+                            SAMPLE_COUNTER_JSON.replace("\"lastIncrementAmount\": 10,", "\"lastIncrementAmount\": 25, \"incrementStep\": 5,")
+                        )
+                    }
+                    req.method == "PATCH" && path == "/api/v1/counters/c1111111-1111-4111-8111-111111111111" -> {
+                        jsonResponse(chain, 200, SAMPLE_COUNTER_JSON)
+                    }
+                    else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                }
+            }
+            .build()
+
+        val client = CounterApiClient(
+            configProvider = { ServerConfig(baseUrl = ServerConfig.DEFAULT_LOCAL_URL, authMode = AndroidAuthMode.DEV) },
+            http = mockHttp,
+            ioDispatcher = testDispatcher
+        )
+
+        val created = client.createCounter(
+            CreateCounterRequestDto(name = "Pushups", lastIncrementAmount = 25, incrementStep = 5)
+        )
+        assertEquals(25, created.lastIncrementAmount)
+        assertEquals(5, created.incrementStep)
+        assertTrue(bodies[0].contains("\"incrementStep\":5"))
+
+        // Omitting incrementStep in update omits it from JSON; server response without incrementStep defaults to 1
+        val updated = client.updateCounter(
+            id = "c1111111-1111-4111-8111-111111111111",
+            request = UpdateCounterRequestDto(name = "Pushups")
+        )
+        assertEquals(1, updated.incrementStep)
+        assertFalse(bodies[1].contains("incrementStep"))
     }
 
     companion object {

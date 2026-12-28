@@ -14,7 +14,7 @@ export async function exportJson(
   const nowMs = Date.now();
   const [countersRes, logsRes] = await Promise.all([
     db.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at
        FROM counters
        WHERE user_id = $1
        ORDER BY sort_order ASC, created_at ASC`,
@@ -47,6 +47,7 @@ export async function exportJson(
       name: c.name,
       currentCount: Number(c.current_count),
       lastIncrementAmount: Number(c.last_increment_amount),
+      incrementStep: Number(c.increment_step),
       isExpanded: Boolean(c.is_expanded),
       sortOrder: Number(c.sort_order),
       logs: (logsByCounter.get(c.id) ?? []).map((l) => ({
@@ -70,6 +71,8 @@ export async function importJson(
 
     for (const cInput of payload.counters) {
       const lastInc = cInput.lastIncrementAmount > 0 ? cInput.lastIncrementAmount : 10;
+      const incStep =
+        cInput.incrementStep !== undefined && cInput.incrementStep > 0 ? cInput.incrementStep : 1;
       const orderedLogs = [...cInput.logs].sort(
         (a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq
       );
@@ -87,10 +90,10 @@ export async function importJson(
       const finalCount = computedLogs.length > 0 ? runningCount : cInput.currentCount;
 
       const counterRes = await tx.query<CounterRow>(
-        `INSERT INTO counters (user_id, name, current_count, last_increment_amount, is_expanded, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
-        [userId, cInput.name, finalCount, lastInc, cInput.isExpanded, cInput.sortOrder]
+        `INSERT INTO counters (user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
+        [userId, cInput.name, finalCount, lastInc, incStep, cInput.isExpanded, cInput.sortOrder]
       );
       const created = counterRes.rows[0];
 

@@ -18,12 +18,18 @@ open class CloudCounterRepository(
         return apiClient.listCounters(dayStartMs = dayStartMs).map { it.toCloudSummary() }
     }
 
-    open suspend fun addCounter(name: String, initialIncrement: Int): CloudCounter {
+    open suspend fun addCounter(
+        name: String,
+        initialIncrement: Int,
+        incrementStep: Int = 1
+    ): CloudCounter {
         val safeIncrement = initialIncrement.coerceAtLeast(1)
+        val safeStep = incrementStep.coerceAtLeast(1)
         return apiClient.createCounter(
             CreateCounterRequestDto(
                 name = name.trim(),
-                lastIncrementAmount = safeIncrement
+                lastIncrementAmount = safeIncrement,
+                incrementStep = safeStep
             )
         ).toCloudCounter()
     }
@@ -45,6 +51,7 @@ open class CloudCounterRepository(
         counterId: String,
         name: String? = null,
         lastIncrementAmount: Int? = null,
+        incrementStep: Int? = null,
         isExpanded: Boolean? = null,
         sortOrder: Int? = null
     ): CloudCounter {
@@ -53,6 +60,7 @@ open class CloudCounterRepository(
             request = UpdateCounterRequestDto(
                 name = name,
                 lastIncrementAmount = lastIncrementAmount,
+                incrementStep = incrementStep,
                 isExpanded = isExpanded,
                 sortOrder = sortOrder
             )

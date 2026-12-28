@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -72,12 +73,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -86,8 +91,10 @@ import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.ui.HomeViewModel
+import com.example.counterapp.ui.adjustIncrementByStep
 import com.example.counterapp.ui.components.AccountMenuButton
 import com.example.counterapp.ui.components.NonProdEnvironmentBanner
+import com.example.counterapp.ui.parsePositiveStep
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -255,8 +262,16 @@ fun HomeScreen(
                                 addedToday = model.addedToday,
                                 latestLog = model.latestLog,
                                 onIncrement = { viewModel.incrementCounter(model.counter, it) },
-                                onUpdateIncrementAmount = { newAmount ->
-                                    viewModel.updateCounter(model.counter.copy(lastIncrementAmount = newAmount))
+                                onAdjustIncrement = { newAmount, newStep ->
+                                    viewModel.updateCounter(
+                                        model.counter.copy(
+                                            lastIncrementAmount = newAmount,
+                                            incrementStep = newStep
+                                        )
+                                    )
+                                },
+                                onUpdateIncrementStep = { newStep ->
+                                    viewModel.updateCounter(model.counter.copy(incrementStep = newStep))
                                 },
                                 onUndo = { viewModel.undoLastIncrement(model.counter) },
                                 onEdit = { editingCounter = model.counter },
@@ -273,8 +288,8 @@ fun HomeScreen(
     if (showAddDialog) {
         AddEditCounterDialog(
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, amount ->
-                viewModel.addCounter(name, amount)
+            onConfirm = { name, amount, step ->
+                viewModel.addCounter(name, amount, step)
                 showAddDialog = false
             }
         )
@@ -284,10 +299,17 @@ fun HomeScreen(
         AddEditCounterDialog(
             initialName = editingCounter!!.name,
             initialAmount = editingCounter!!.lastIncrementAmount,
+            initialStep = editingCounter!!.incrementStep,
             title = "Edit Counter",
             onDismiss = { editingCounter = null },
-            onConfirm = { name, amount ->
-                viewModel.updateCounter(editingCounter!!.copy(name = name, lastIncrementAmount = amount))
+            onConfirm = { name, amount, step ->
+                viewModel.updateCounter(
+                    editingCounter!!.copy(
+                        name = name,
+                        lastIncrementAmount = amount,
+                        incrementStep = step
+                    )
+                )
                 editingCounter = null
             },
             onDelete = {
@@ -397,7 +419,8 @@ fun CounterItem(
     addedToday: Int,
     latestLog: CloudEventLog?,
     onIncrement: (Int) -> Unit,
-    onUpdateIncrementAmount: (Int) -> Unit,
+    onAdjustIncrement: (newIncrementAmount: Int, newIncrementStep: Int) -> Unit,
+    onUpdateIncrementStep: (Int) -> Unit,
     onUndo: () -> Unit,
     onEdit: () -> Unit,
     onViewHistory: () -> Unit,
@@ -533,9 +556,34 @@ fun CounterItem(
                     ) {
                         // Step Control on the Left
                         Box(
-                            modifier = Modifier.weight(0.4f),
+                            modifier = Modifier.weight(0.45f),
                             contentAlignment = Alignment.Center
                         ) {
+                            var editStepText by remember(counter.id) {
+                                mutableStateOf(counter.incrementStep.toString())
+                            }
+                            var isStepFocused by remember(counter.id) { mutableStateOf(false) }
+
+                            LaunchedEffect(counter.incrementStep, isStepFocused) {
+                                if (!isStepFocused) {
+                                    editStepText = counter.incrementStep.toString()
+                                }
+                            }
+
+                            val focusManager = LocalFocusManager.current
+                            val parsedStep = parsePositiveStep(editStepText)
+                            val commitStepEdit: () -> Unit = {
+                                val parsed = parsePositiveStep(editStepText)
+                                if (parsed != null) {
+                                    if (parsed != counter.incrementStep) {
+                                        onUpdateIncrementStep(parsed)
+                                    }
+                                    editStepText = parsed.toString()
+                                } else {
+                                    editStepText = counter.incrementStep.toString()
+                                }
+                            }
+
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "Step",
@@ -544,28 +592,55 @@ fun CounterItem(
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        onClick = { onUpdateIncrementAmount((counter.lastIncrementAmount - 1).coerceAtLeast(1)) },
+                                        onClick = {
+                                            val step = parsedStep ?: return@IconButton
+                                            val nextAmount = adjustIncrementByStep(
+                                                currentAmount = counter.lastIncrementAmount,
+                                                step = step,
+                                                deltaSign = -1
+                                            )
+                                            editStepText = step.toString()
+                                            if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
+                                                onAdjustIncrement(nextAmount, step)
+                                            }
+                                        },
+                                        enabled = parsedStep != null,
                                         modifier = Modifier.size(40.dp)
                                     ) {
-                                        Icon(Icons.Default.Remove, contentDescription = "Decrease Step", modifier = Modifier.size(20.dp))
-                                    }
-
-                                    var editAmountText by remember(counter.lastIncrementAmount) {
-                                        mutableStateOf(counter.lastIncrementAmount.toString())
+                                        Icon(
+                                            Icons.Default.Remove,
+                                            contentDescription = "Decrease increment by step",
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
 
                                     BasicTextField(
-                                        value = editAmountText,
+                                        value = editStepText,
                                         onValueChange = { newValue ->
-                                            val filtered = newValue.filter { it.isDigit() }
-                                            editAmountText = filtered
-                                            filtered.toIntOrNull()?.let { amount ->
-                                                if (amount > 0) onUpdateIncrementAmount(amount)
-                                            }
+                                            editStepText = newValue.filter { it.isDigit() }
                                         },
-                                        modifier = Modifier.width(60.dp),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .width(60.dp)
+                                            .onFocusChanged { focusState ->
+                                                val wasFocused = isStepFocused
+                                                isStepFocused = focusState.isFocused
+                                                if (wasFocused && !focusState.isFocused) {
+                                                    commitStepEdit()
+                                                }
+                                            },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = {
+                                                commitStepEdit()
+                                                isStepFocused = false
+                                                focusManager.clearFocus()
+                                            }
+                                        ),
                                         singleLine = true,
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         textStyle = MaterialTheme.typography.headlineLarge.copy(
                                             textAlign = TextAlign.Center,
                                             color = MaterialTheme.colorScheme.onSurface,
@@ -574,10 +649,26 @@ fun CounterItem(
                                     )
 
                                     IconButton(
-                                        onClick = { onUpdateIncrementAmount(counter.lastIncrementAmount + 1) },
+                                        onClick = {
+                                            val step = parsedStep ?: return@IconButton
+                                            val nextAmount = adjustIncrementByStep(
+                                                currentAmount = counter.lastIncrementAmount,
+                                                step = step,
+                                                deltaSign = +1
+                                            )
+                                            editStepText = step.toString()
+                                            if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
+                                                onAdjustIncrement(nextAmount, step)
+                                            }
+                                        },
+                                        enabled = parsedStep != null,
                                         modifier = Modifier.size(40.dp)
                                     ) {
-                                        Icon(Icons.Default.Add, contentDescription = "Increase Step", modifier = Modifier.size(20.dp))
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Increase increment by step",
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
                             }
@@ -586,14 +677,15 @@ fun CounterItem(
                         // Main Increment Button on the Right
                         Button(
                             modifier = Modifier
-                                .weight(0.6f)
+                                .weight(0.55f)
                                 .height(64.dp),
                             onClick = { onIncrement(counter.lastIncrementAmount) },
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
-                                text = "+",
-                                style = MaterialTheme.typography.headlineLarge
+                                text = "+ ${counter.lastIncrementAmount}",
+                                style = MaterialTheme.typography.headlineLarge,
+                                maxLines = 1
                             )
                         }
                     }
@@ -607,13 +699,15 @@ fun CounterItem(
 fun AddEditCounterDialog(
     initialName: String = "",
     initialAmount: Int = 10,
+    initialStep: Int = 1,
     title: String = "New Counter",
     onDismiss: () -> Unit,
-    onConfirm: (String, Int) -> Unit,
+    onConfirm: (String, Int, Int) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(initialName) }
     var amountText by remember { mutableStateOf(initialAmount.toString()) }
+    var stepText by remember { mutableStateOf(initialStep.toString()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmName by remember { mutableStateOf("") }
 
@@ -669,12 +763,22 @@ fun AddEditCounterDialog(
                 TextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Name") }
+                    label = { Text("Name") },
+                    singleLine = true
                 )
                 TextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("Default Increment") }
+                    onValueChange = { amountText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Default Increment") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                TextField(
+                    value = stepText,
+                    onValueChange = { stepText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Step") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
                 )
 
                 if (onDelete != null) {
@@ -692,8 +796,9 @@ fun AddEditCounterDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val amount = amountText.toIntOrNull()?.coerceAtLeast(1) ?: 10
-                onConfirm(name, amount)
+                val amount = parsePositiveStep(amountText) ?: initialAmount.coerceAtLeast(1)
+                val step = parsePositiveStep(stepText) ?: initialStep.coerceAtLeast(1)
+                onConfirm(name, amount, step)
             }) {
                 Text("Save")
             }

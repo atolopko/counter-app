@@ -66,6 +66,7 @@ data class CounterDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
     val isExpanded: Boolean,
     val sortOrder: Int,
     val createdAt: String,
@@ -79,6 +80,7 @@ data class CounterSummaryDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
     val isExpanded: Boolean,
     val sortOrder: Int,
     val createdAt: String,
@@ -101,6 +103,7 @@ data class EventLogsListResponseDto(
 data class CreateCounterRequestDto(
     val name: String,
     val lastIncrementAmount: Int = 10,
+    val incrementStep: Int = 1,
     val isExpanded: Boolean = true,
     val sortOrder: Int? = null
 )
@@ -109,6 +112,7 @@ data class CreateCounterRequestDto(
 data class UpdateCounterRequestDto(
     val name: String? = null,
     val lastIncrementAmount: Int? = null,
+    val incrementStep: Int? = null,
     val isExpanded: Boolean? = null,
     val sortOrder: Int? = null
 )
@@ -176,6 +180,7 @@ data class LosslessExportCounterDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
     val isExpanded: Boolean,
     val sortOrder: Int = 0,
     val logs: List<LosslessExportLogDto>

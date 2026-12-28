@@ -18,6 +18,16 @@ data class CounterUiModel(
     val latestLog: CloudEventLog? = null
 )
 
+fun parsePositiveStep(text: String): Int? =
+    text.trim().toIntOrNull()?.takeIf { it > 0 }
+
+fun adjustIncrementByStep(currentAmount: Int, step: Int, deltaSign: Int): Int {
+    val safeStep = step.coerceAtLeast(1).toLong()
+    val sign = deltaSign.coerceIn(-1, 1).toLong()
+    val next = currentAmount.toLong() + (sign * safeStep)
+    return next.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+}
+
 class HomeViewModel(
     private val repository: CloudCounterRepository,
     private val dayStartMsProvider: () -> Long = { defaultMidnightTodayMs() }
@@ -69,13 +79,17 @@ class HomeViewModel(
         _errorMessage.value = null
     }
 
-    fun addCounter(name: String, amount: Int) {
+    fun addCounter(name: String, amount: Int, incrementStep: Int = 1) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) return
         viewModelScope.launch {
             _errorMessage.value = null
             try {
-                val created = repository.addCounter(trimmedName, amount.coerceAtLeast(1))
+                val created = repository.addCounter(
+                    name = trimmedName,
+                    initialIncrement = amount.coerceAtLeast(1),
+                    incrementStep = incrementStep.coerceAtLeast(1)
+                )
                 _counters.value = _counters.value + CounterUiModel(
                     counter = created,
                     addedToday = 0,
@@ -116,22 +130,27 @@ class HomeViewModel(
     }
 
     fun updateCounter(counter: CloudCounter) {
+        val normalized = counter.copy(
+            lastIncrementAmount = counter.lastIncrementAmount.coerceAtLeast(1),
+            incrementStep = counter.incrementStep.coerceAtLeast(1)
+        )
         val previous = _counters.value
         _counters.value = previous.map { item ->
-            if (item.counter.id == counter.id) item.copy(counter = counter) else item
+            if (item.counter.id == normalized.id) item.copy(counter = normalized) else item
         }
         viewModelScope.launch {
             _errorMessage.value = null
             try {
                 val updated = repository.updateCounter(
-                    counterId = counter.id,
-                    name = counter.name,
-                    lastIncrementAmount = counter.lastIncrementAmount.coerceAtLeast(1),
-                    isExpanded = counter.isExpanded,
-                    sortOrder = counter.sortOrder
+                    counterId = normalized.id,
+                    name = normalized.name,
+                    lastIncrementAmount = normalized.lastIncrementAmount,
+                    incrementStep = normalized.incrementStep,
+                    isExpanded = normalized.isExpanded,
+                    sortOrder = normalized.sortOrder
                 )
                 _counters.value = _counters.value.map { item ->
-                    if (item.counter.id == counter.id) item.copy(counter = updated) else item
+                    if (item.counter.id == normalized.id) item.copy(counter = updated) else item
                 }
             } catch (e: Exception) {
                 _counters.value = previous

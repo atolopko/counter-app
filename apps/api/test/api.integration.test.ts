@@ -330,18 +330,25 @@ describe('Count It! API Integration Suite (PGlite)', () => {
       expect(cRes.statusCode).toBe(201);
       const counterId = cRes.json().id;
       expect(cRes.json().currentCount).toBe(0);
+      expect(cRes.json().incrementStep).toBe(1);
 
-      // Update counter metadata
+      // Update counter metadata including incrementStep
       const patchRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/counters/${counterId}`,
         headers: { 'x-dev-user-email': ADMIN_EMAIL },
-        payload: { name: 'Daily Pull-ups', isExpanded: false, lastIncrementAmount: 15 }
+        payload: {
+          name: 'Daily Pull-ups',
+          isExpanded: false,
+          lastIncrementAmount: 15,
+          incrementStep: 5
+        }
       });
       expect(patchRes.statusCode).toBe(200);
       expect(patchRes.json().name).toBe('Daily Pull-ups');
       expect(patchRes.json().isExpanded).toBe(false);
       expect(patchRes.json().lastIncrementAmount).toBe(15);
+      expect(patchRes.json().incrementStep).toBe(5);
 
       const dayStartMs = Date.UTC(2026, 4, 10, 0, 0, 0);
       const yesterdayMs = dayStartMs - 3_600_000;
@@ -357,6 +364,7 @@ describe('Count It! API Integration Suite (PGlite)', () => {
       });
       expect(inc1.statusCode).toBe(200);
       expect(inc1.json().counter.currentCount).toBe(10);
+      expect(inc1.json().counter.incrementStep).toBe(5);
       expect(inc1.json().log.resultingCount).toBe(10);
       expect(inc1.json().log.timestampMs).toBe(yesterdayMs);
 
@@ -421,6 +429,7 @@ describe('Count It! API Integration Suite (PGlite)', () => {
       expect(listRes.statusCode).toBe(200);
       const summary = listRes.json().counters.find((c: { id: string }) => c.id === counterId);
       expect(summary.currentCount).toBe(45);
+      expect(summary.incrementStep).toBe(5);
       expect(summary.addedToday).toBe(35);
       expect(summary.latestLog.id).toBe(inc3.json().log.id);
       expect(summary.latestLog.resultingCount).toBe(45);
@@ -465,6 +474,93 @@ describe('Count It! API Integration Suite (PGlite)', () => {
       expect(undoRes.statusCode).toBe(200);
       expect(undoRes.json().undoneLog.id).toBe(inc3.json().log.id);
       expect(undoRes.json().counter.currentCount).toBe(50);
+      expect(undoRes.json().counter.incrementStep).toBe(5);
+
+      // Cleanup
+      await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+    });
+
+    it('validates incrementStep > 0 and preserves incrementStep across normal and backdated increments', async () => {
+      // Reject non-positive incrementStep on create
+      const zeroCreate = await app.inject({
+        method: 'POST',
+        url: '/api/v1/counters',
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { name: 'Bad Step Zero', incrementStep: 0 }
+      });
+      expect(zeroCreate.statusCode).toBe(400);
+
+      const negCreate = await app.inject({
+        method: 'POST',
+        url: '/api/v1/counters',
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { name: 'Bad Step Negative', incrementStep: -3 }
+      });
+      expect(negCreate.statusCode).toBe(400);
+
+      // Create with explicit incrementStep = 5 and lastIncrementAmount = 25
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/counters',
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { name: 'Step Persistence', lastIncrementAmount: 25, incrementStep: 5 }
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.json().lastIncrementAmount).toBe(25);
+      expect(created.json().incrementStep).toBe(5);
+      const counterId = created.json().id as string;
+
+      // Reject non-positive incrementStep on update
+      const zeroPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { incrementStep: 0 }
+      });
+      expect(zeroPatch.statusCode).toBe(400);
+
+      const negPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { incrementStep: -2 }
+      });
+      expect(negPatch.statusCode).toBe(400);
+
+      // Normal increment updates lastIncrementAmount but NEVER overwrites incrementStep
+      const incNormal = await app.inject({
+        method: 'POST',
+        url: `/api/v1/counters/${counterId}/increment`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { amount: 30, timestampMs: 1_760_000_010_000 }
+      });
+      expect(incNormal.statusCode).toBe(200);
+      expect(incNormal.json().counter.lastIncrementAmount).toBe(30);
+      expect(incNormal.json().counter.incrementStep).toBe(5);
+
+      // Backdated increment also preserves incrementStep
+      const incBackdated = await app.inject({
+        method: 'POST',
+        url: `/api/v1/counters/${counterId}/increment`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { amount: 12, timestampMs: 1_760_000_005_000 }
+      });
+      expect(incBackdated.statusCode).toBe(200);
+      expect(incBackdated.json().counter.lastIncrementAmount).toBe(12);
+      expect(incBackdated.json().counter.incrementStep).toBe(5);
+
+      // GET single counter returns preserved incrementStep
+      const single = await app.inject({
+        method: 'GET',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+      expect(single.statusCode).toBe(200);
+      expect(single.json().incrementStep).toBe(5);
 
       // Cleanup
       await app.inject({

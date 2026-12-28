@@ -16,6 +16,7 @@ export interface CounterRow extends Record<string, unknown> {
   name: string;
   current_count: number;
   last_increment_amount: number;
+  increment_step: number;
   is_expanded: boolean;
   sort_order: number;
   created_at: string | Date;
@@ -49,6 +50,7 @@ export function mapCounterRow(row: CounterRow): CounterDto {
     name: row.name,
     currentCount: Number(row.current_count),
     lastIncrementAmount: Number(row.last_increment_amount),
+    incrementStep: Number(row.increment_step),
     isExpanded: Boolean(row.is_expanded),
     sortOrder: Number(row.sort_order),
     createdAt: toIso(row.created_at),
@@ -111,7 +113,7 @@ export async function recalculateCounterLogs(
     `UPDATE counters
      SET current_count = $1, updated_at = NOW()
      WHERE id = $2 AND user_id = $3
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+     RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
     [runningCount, counterId, userId]
   );
 
@@ -140,6 +142,7 @@ export async function listCounters(
          c.name,
          c.current_count,
          c.last_increment_amount,
+         c.increment_step,
          c.is_expanded,
          c.sort_order,
          c.created_at,
@@ -193,6 +196,7 @@ export async function getCounterSummary(
        c.name,
        c.current_count,
        c.last_increment_amount,
+       c.increment_step,
        c.is_expanded,
        c.sort_order,
        c.created_at,
@@ -236,6 +240,10 @@ export async function createCounter(
   if (input.lastIncrementAmount <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'lastIncrementAmount must be greater than 0');
   }
+  const incrementStep = input.incrementStep ?? 1;
+  if (incrementStep <= 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'incrementStep must be greater than 0');
+  }
 
   let sortOrder = input.sortOrder;
   if (sortOrder === undefined) {
@@ -247,10 +255,10 @@ export async function createCounter(
   }
 
   const res = await db.query<CounterRow>(
-    `INSERT INTO counters (user_id, name, current_count, last_increment_amount, is_expanded, sort_order)
-     VALUES ($1, $2, 0, $3, $4, $5)
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
-    [userId, input.name, input.lastIncrementAmount, input.isExpanded, sortOrder]
+    `INSERT INTO counters (user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order)
+     VALUES ($1, $2, 0, $3, $4, $5, $6)
+     RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
+    [userId, input.name, input.lastIncrementAmount, incrementStep, input.isExpanded, sortOrder]
   );
 
   return mapCounterRow(res.rows[0]);
@@ -265,21 +273,26 @@ export async function updateCounter(
   if (input.lastIncrementAmount !== undefined && input.lastIncrementAmount <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'lastIncrementAmount must be greater than 0');
   }
+  if (input.incrementStep !== undefined && input.incrementStep <= 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'incrementStep must be greater than 0');
+  }
 
   const res = await db.query<CounterRow>(
     `UPDATE counters
      SET name = COALESCE($3, name),
          last_increment_amount = COALESCE($4, last_increment_amount),
-         is_expanded = COALESCE($5, is_expanded),
-         sort_order = COALESCE($6, sort_order),
+         increment_step = COALESCE($5, increment_step),
+         is_expanded = COALESCE($6, is_expanded),
+         sort_order = COALESCE($7, sort_order),
          updated_at = NOW()
      WHERE id = $1 AND user_id = $2
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+     RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
     [
       counterId,
       userId,
       input.name ?? null,
       input.lastIncrementAmount ?? null,
+      input.incrementStep ?? null,
       input.isExpanded ?? null,
       input.sortOrder ?? null
     ]
@@ -321,7 +334,7 @@ export async function incrementCounter(
 
   return db.transaction(async (tx) => {
     const counterRes = await tx.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at
        FROM counters
        WHERE id = $1 AND user_id = $2
        FOR UPDATE`,
@@ -384,7 +397,7 @@ export async function incrementCounter(
         const upd = await tx.query<CounterRow>(
           `UPDATE counters SET last_increment_amount = $1, updated_at = NOW()
            WHERE id = $2 AND user_id = $3
-           RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+           RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
           [input.amount, counterId, userId]
         );
         finalCounter = mapCounterRow(upd.rows[0]);
@@ -402,7 +415,7 @@ export async function incrementCounter(
            last_increment_amount = CASE WHEN $2 > 0 THEN $2 ELSE last_increment_amount END,
            updated_at = NOW()
        WHERE id = $3 AND user_id = $4
-       RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+       RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at`,
       [provisionalCount, input.amount, counterId, userId]
     );
 
@@ -421,7 +434,7 @@ export async function undoLastIncrement(
 ): Promise<{ counter: CounterDto; undoneLog: EventLogDto | null }> {
   return db.transaction(async (tx) => {
     const counterRes = await tx.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT id, user_id, name, current_count, last_increment_amount, increment_step, is_expanded, sort_order, created_at, updated_at
        FROM counters
        WHERE id = $1 AND user_id = $2
        FOR UPDATE`,

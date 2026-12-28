@@ -5,6 +5,7 @@ data class CloudCounter(
     val name: String,
     val currentCount: Int = 0,
     val lastIncrementAmount: Int = 10,
+    val incrementStep: Int = 1,
     val isExpanded: Boolean = true,
     val sortOrder: Int = 0
 )
@@ -40,6 +41,7 @@ fun CounterDto.toCloudCounter(): CloudCounter = CloudCounter(
     name = name,
     currentCount = currentCount,
     lastIncrementAmount = lastIncrementAmount,
+    incrementStep = incrementStep,
     isExpanded = isExpanded,
     sortOrder = sortOrder
 )
@@ -59,6 +61,7 @@ fun CounterSummaryDto.toCloudSummary(): CloudCounterSummary = CloudCounterSummar
         name = name,
         currentCount = currentCount,
         lastIncrementAmount = lastIncrementAmount,
+        incrementStep = incrementStep,
         isExpanded = isExpanded,
         sortOrder = sortOrder
     ),
