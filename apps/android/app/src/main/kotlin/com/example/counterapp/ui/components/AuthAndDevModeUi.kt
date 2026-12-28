@@ -312,7 +312,6 @@ fun DevModeSettingsDialog(
     currentConfig: ServerConfig,
     migrationInfo: PendingMigrationInfo? = null,
     canOpenMigrationDialog: Boolean = false,
-    onExportLocalRoomBackup: () -> Unit = {},
     onOpenMigrationDialog: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ServerConfig) -> Unit
@@ -417,7 +416,7 @@ fun DevModeSettingsDialog(
                 HorizontalDivider()
 
                 Text(
-                    text = "Local Room Archive & Migration",
+                    text = "Local DB Archive & Migration",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -425,12 +424,12 @@ fun DevModeSettingsDialog(
                 val snapshot = migrationInfo?.snapshot
                 val receipt = migrationInfo?.alreadyMigratedReceipt
                 val migrationStatusText = when {
-                    snapshot == null -> "Checking local Room database..."
-                    !snapshot.hasData -> "No legacy local Room data found on this device."
+                    snapshot == null -> "Checking local DB..."
+                    !snapshot.hasData -> "No legacy local DB data found on this device."
                     receipt != null ->
                         "Migrated to ${currentConfig.environmentLabel}: " +
                             "${receipt.countersImported} counters, ${receipt.eventsImported} events " +
-                            "(local Room archive preserved)."
+                            "(local DB archive preserved)."
                     else ->
                         "Pending for ${currentConfig.environmentLabel}: " +
                             "${snapshot.counterCount} counters, ${snapshot.eventCount} events."
@@ -442,20 +441,12 @@ fun DevModeSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (snapshot?.hasData == true) {
+                if (snapshot?.hasData == true && canOpenMigrationDialog) {
                     OutlinedButton(
-                        onClick = onExportLocalRoomBackup,
+                        onClick = onOpenMigrationDialog,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Export Local Room Backup")
-                    }
-                    if (canOpenMigrationDialog) {
-                        OutlinedButton(
-                            onClick = onOpenMigrationDialog,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Open Migration Dialog")
-                        }
+                        Text("Open Migration Dialog")
                     }
                 }
 

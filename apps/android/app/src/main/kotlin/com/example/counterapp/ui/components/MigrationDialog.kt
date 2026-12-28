@@ -3,17 +3,12 @@ package com.example.counterapp.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -21,7 +16,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,10 +43,6 @@ fun MigrationDialog(
     environmentLabel: String,
     userIdentity: String,
     uiState: MigrationDialogUiState,
-    backupStatusMessage: String?,
-    isGeneratingBackup: Boolean,
-    onShareJsonBackup: () -> Unit,
-    onCopyJsonBackup: () -> Unit,
     onMigrateNow: () -> Unit,
     onSkipForNow: () -> Unit,
     onDone: () -> Unit
@@ -160,52 +150,6 @@ fun MigrationDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-
-                        OutlinedButton(
-                            onClick = onShareJsonBackup,
-                            enabled = uiState !is MigrationDialogUiState.Migrating && !isGeneratingBackup,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SaveAlt,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (isGeneratingBackup) {
-                                    "Preparing Backup..."
-                                } else {
-                                    "Save Lossless JSON Backup First"
-                                }
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            TextButton(
-                                onClick = onCopyJsonBackup,
-                                enabled = uiState !is MigrationDialogUiState.Migrating && !isGeneratingBackup
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Copy Backup JSON")
-                            }
-                        }
-
-                        if (!backupStatusMessage.isNullOrBlank()) {
-                            Text(
-                                text = backupStatusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
 
                         if (uiState is MigrationDialogUiState.Migrating) {
                             Row(

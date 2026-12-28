@@ -1,6 +1,5 @@
 package com.example.counterapp
 
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,9 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -88,7 +85,6 @@ fun CounterAppRoot(
     migrationCoordinator: LocalMigrationCoordinator? = null
 ) {
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
     val signedInUser by authSessionManager.currentUser.collectAsStateWithLifecycle()
 
@@ -100,8 +96,6 @@ fun CounterAppRoot(
     var migrationInfo by remember { mutableStateOf<PendingMigrationInfo?>(null) }
     var showMigrationDialog by remember { mutableStateOf(false) }
     var migrationUiState by remember { mutableStateOf<MigrationDialogUiState>(MigrationDialogUiState.Ready) }
-    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
-    var isGeneratingBackup by remember { mutableStateOf(false) }
     var dismissedMigrationScopes by remember { mutableStateOf(setOf<String>()) }
     var migrationRefreshSignal by remember { mutableIntStateOf(0) }
 
@@ -139,55 +133,7 @@ fun CounterAppRoot(
 
         if (info?.isPending == true && activeScopeKey != null && activeScopeKey !in dismissedMigrationScopes) {
             migrationUiState = MigrationDialogUiState.Ready
-            backupStatusMessage = null
             showMigrationDialog = true
-        }
-    }
-
-    val shareLocalRoomBackup: () -> Unit = {
-        if (migrationCoordinator != null && !isGeneratingBackup) {
-            isGeneratingBackup = true
-            coroutineScope.launch {
-                val result = runCatching { migrationCoordinator.generateLosslessJsonBackup() }
-                isGeneratingBackup = false
-                result.onSuccess { jsonPayload ->
-                    val sendIntent = Intent().apply {
-                        action = Intent.ACTION_SEND
-                        putExtra(Intent.EXTRA_TEXT, jsonPayload)
-                        putExtra(Intent.EXTRA_SUBJECT, "Count It! Local Backup (JSON)")
-                        type = "application/json"
-                    }
-                    val launched = runCatching {
-                        context.startActivity(
-                            Intent.createChooser(sendIntent, "Save Lossless JSON Backup")
-                        )
-                    }.isSuccess
-                    if (launched) {
-                        backupStatusMessage = "Backup share sheet opened. You can safely migrate now."
-                    } else {
-                        clipboardManager.setText(AnnotatedString(jsonPayload))
-                        backupStatusMessage = "Backup JSON copied to clipboard."
-                    }
-                }.onFailure { err ->
-                    backupStatusMessage = "Backup failed: ${err.message ?: "Unknown error"}"
-                }
-            }
-        }
-    }
-
-    val copyLocalRoomBackup: () -> Unit = {
-        if (migrationCoordinator != null && !isGeneratingBackup) {
-            isGeneratingBackup = true
-            coroutineScope.launch {
-                val result = runCatching { migrationCoordinator.generateLosslessJsonBackup() }
-                isGeneratingBackup = false
-                result.onSuccess { jsonPayload ->
-                    clipboardManager.setText(AnnotatedString(jsonPayload))
-                    backupStatusMessage = "Lossless backup JSON copied to clipboard."
-                }.onFailure { err ->
-                    backupStatusMessage = "Backup failed: ${err.message ?: "Unknown error"}"
-                }
-            }
         }
     }
 
@@ -224,7 +170,6 @@ fun CounterAppRoot(
             migrationRefreshSignal = migrationRefreshSignal,
             onOpenMigrationDialog = {
                 migrationUiState = MigrationDialogUiState.Ready
-                backupStatusMessage = null
                 showMigrationDialog = true
             },
             onLongPressTitle = { showDevModeDialog = true },
@@ -244,10 +189,6 @@ fun CounterAppRoot(
             environmentLabel = serverConfig.environmentLabel,
             userIdentity = activeUserIdentity,
             uiState = migrationUiState,
-            backupStatusMessage = backupStatusMessage,
-            isGeneratingBackup = isGeneratingBackup,
-            onShareJsonBackup = shareLocalRoomBackup,
-            onCopyJsonBackup = copyLocalRoomBackup,
             onMigrateNow = {
                 if (migrationUiState !is MigrationDialogUiState.Migrating) {
                     migrationUiState = MigrationDialogUiState.Migrating
@@ -297,11 +238,9 @@ fun CounterAppRoot(
             currentConfig = serverConfig,
             migrationInfo = migrationInfo,
             canOpenMigrationDialog = !requiresGoogleSignIn && activeUserIdentity != null && migrationCoordinator != null,
-            onExportLocalRoomBackup = shareLocalRoomBackup,
             onOpenMigrationDialog = {
                 showDevModeDialog = false
                 migrationUiState = MigrationDialogUiState.Ready
-                backupStatusMessage = null
                 showMigrationDialog = true
             },
             onDismiss = { showDevModeDialog = false },
