@@ -73,7 +73,6 @@ export const CounterDtoSchema = z.object({
   lastIncrementAmount: z.number().int(),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0),
-  legacyRoomId: z.number().int().positive().nullable().optional(),
   createdAt: IsoTimestampSchema,
   updatedAt: IsoTimestampSchema
 });
@@ -120,51 +119,6 @@ export const UpdateEventLogRequestSchema = z
     message: 'At least one of amountChanged or timestampMs must be provided'
   });
 export type UpdateEventLogRequest = z.infer<typeof UpdateEventLogRequestSchema>;
-
-// =============================================================================
-// Bulk Migration (Room SQLite -> Cloud Postgres)
-// =============================================================================
-export const MigrationLogInputSchema = z.object({
-  legacyLogId: z.number().int().positive().optional(),
-  timestampMs: EpochMsSchema,
-  amountChanged: z.number().int(),
-  resultingCount: z.number().int().optional()
-});
-export type MigrationLogInput = z.infer<typeof MigrationLogInputSchema>;
-
-export const MigrationCounterInputSchema = z.object({
-  legacyCounterId: z.number().int().positive().optional(),
-  name: z.string().trim().min(1).max(160),
-  currentCount: z.number().int().optional(),
-  lastIncrementAmount: z.number().int().positive().default(10),
-  isExpanded: z.boolean().default(true),
-  sortOrder: z.number().int().min(0).default(0),
-  logs: z.array(MigrationLogInputSchema).default([])
-});
-export type MigrationCounterInput = z.infer<typeof MigrationCounterInputSchema>;
-
-export const BulkMigrationRequestSchema = z.object({
-  clientMigrationId: z.string().trim().min(1).max(128).optional(),
-  sourceAppVersion: z.string().trim().min(1).max(64).optional(),
-  sourceDeviceId: z.string().trim().min(1).max(128).optional(),
-  exportedAtMs: EpochMsSchema.optional(),
-  counters: z.array(MigrationCounterInputSchema)
-});
-export type BulkMigrationRequest = z.infer<typeof BulkMigrationRequestSchema>;
-
-export const BulkMigrationResponseDtoSchema = z.object({
-  idempotentReplay: z.boolean().optional(),
-  clientMigrationId: z.string().optional(),
-  countersImported: z.number().int().nonnegative().optional(),
-  eventsImported: z.number().int().nonnegative().optional(),
-  payloadSha256: z.string().optional(),
-  migratedCounters: z.number().int().nonnegative(),
-  skippedCounters: z.number().int().nonnegative(),
-  migratedLogs: z.number().int().nonnegative(),
-  skippedLogs: z.number().int().nonnegative(),
-  counters: z.array(CounterDtoSchema)
-});
-export type BulkMigrationResponseDto = z.infer<typeof BulkMigrationResponseDtoSchema>;
 
 // =============================================================================
 // Lossless JSON Backup / Restore

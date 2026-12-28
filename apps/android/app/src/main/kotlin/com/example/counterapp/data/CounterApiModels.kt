@@ -68,7 +68,6 @@ data class CounterDto(
     val lastIncrementAmount: Int,
     val isExpanded: Boolean,
     val sortOrder: Int,
-    val legacyRoomId: Long? = null,
     val createdAt: String,
     val updatedAt: String
 )
@@ -82,7 +81,6 @@ data class CounterSummaryDto(
     val lastIncrementAmount: Int,
     val isExpanded: Boolean,
     val sortOrder: Int,
-    val legacyRoomId: Long? = null,
     val createdAt: String,
     val updatedAt: String,
     val addedToday: Int = 0,
@@ -155,50 +153,8 @@ data class DeleteEventLogResponseDto(
 )
 
 // =============================================================================
-// Bulk Migration (Room SQLite -> Cloud Postgres)
+// Lossless JSON Backup / Restore
 // =============================================================================
-
-@Serializable
-data class MigrationLogInputDto(
-    val legacyLogId: Long? = null,
-    val timestampMs: Long,
-    val amountChanged: Int,
-    val resultingCount: Int? = null
-)
-
-@Serializable
-data class MigrationCounterInputDto(
-    val legacyCounterId: Long? = null,
-    val name: String,
-    val currentCount: Int? = null,
-    val lastIncrementAmount: Int = 10,
-    val isExpanded: Boolean = true,
-    val sortOrder: Int = 0,
-    val logs: List<MigrationLogInputDto> = emptyList()
-)
-
-@Serializable
-data class BulkMigrationRequestDto(
-    val clientMigrationId: String? = null,
-    val sourceAppVersion: String? = null,
-    val sourceDeviceId: String? = null,
-    val exportedAtMs: Long? = null,
-    val counters: List<MigrationCounterInputDto>
-)
-
-@Serializable
-data class BulkMigrationResponseDto(
-    val idempotentReplay: Boolean? = null,
-    val clientMigrationId: String? = null,
-    val countersImported: Int? = null,
-    val eventsImported: Int? = null,
-    val payloadSha256: String? = null,
-    val migratedCounters: Int = 0,
-    val skippedCounters: Int = 0,
-    val migratedLogs: Int = 0,
-    val skippedLogs: Int = 0,
-    val counters: List<CounterDto> = emptyList()
-)
 
 @Serializable
 data class JsonImportResponseDto(
@@ -206,10 +162,6 @@ data class JsonImportResponseDto(
     val eventsImported: Int,
     val counters: List<CounterDto> = emptyList()
 )
-
-// =============================================================================
-// Lossless JSON Backup / Restore
-// =============================================================================
 
 @Serializable
 data class LosslessExportLogDto(

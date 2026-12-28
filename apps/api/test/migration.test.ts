@@ -8,7 +8,7 @@ import { runMigrations } from '../src/db/migrate.js';
 const ADMIN_EMAIL = 'admin@counterapp.local';
 const OTHER_EMAIL = 'other@counterapp.local';
 
-describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
+describe('Lossless JSON Export & Import (PGlite)', () => {
   let db: DbClient;
   let app: FastifyInstance;
 
@@ -31,7 +31,7 @@ describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
     app = built.app;
     await app.ready();
 
-    // Invite a second user to test migration scoping
+    // Invite a second user to test cross-account JSON export/import
     await app.inject({
       method: 'POST',
       url: '/api/v1/users',
@@ -45,100 +45,78 @@ describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
     await db.close();
   });
 
-  it('imports Room DB bulk migration with exact millisecond timestamps, seq order, and idempotent replay', async () => {
+  it('drops legacy client_migrations table and does not expose /api/v1/migrations/import', async () => {
+    const tableCheck = await db.query<{ reg: string | null }>(
+      "SELECT to_regclass('public.client_migrations') AS reg"
+    );
+    expect(tableCheck.rows[0]?.reg).toBeNull();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/migrations/import',
+      headers: { 'x-dev-user-email': ADMIN_EMAIL },
+      payload: { counters: [] }
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('round-trips lossless JSON export and import into another user account', async () => {
     const ts1 = 1735689600123; // 2025-01-01T00:00:00.123Z
     const ts2 = 1735776000456; // 2025-01-02T00:00:00.456Z
     const tsSame = 1735862400789; // 2025-01-03T00:00:00.789Z (two events at identical ms)
 
-    const payload = {
-      clientMigrationId: 'android-room-migration-v1',
-      sourceAppVersion: '1.4.2',
-      counters: [
-        {
-          legacyCounterId: 1,
-          name: 'Push-ups',
-          currentCount: 999, // intentionally stale — server must recompute!
-          lastIncrementAmount: 20,
-          isExpanded: true,
-          sortOrder: 0,
-          logs: [
-            { legacyLogId: 101, timestampMs: ts1, amountChanged: 15 },
-            { legacyLogId: 102, timestampMs: ts2, amountChanged: 20 },
-            { legacyLogId: 103, timestampMs: tsSame, amountChanged: 10 },
-            { legacyLogId: 104, timestampMs: tsSame, amountChanged: 5 }
-          ]
-        },
-        {
-          legacyCounterId: 2,
-          name: 'Meditation Minutes',
-          lastIncrementAmount: 5,
-          isExpanded: false,
-          sortOrder: 1,
-          logs: [{ legacyLogId: 201, timestampMs: ts2, amountChanged: 12 }]
-        }
-      ]
-    };
-
-    // First import -> 201
-    const first = await app.inject({
+    // Seed counters and logs for ADMIN_EMAIL via standard API
+    const pushupsRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/migrations/import',
-      headers: { 'x-dev-user-email': ADMIN_EMAIL },
-      payload
-    });
-    expect(first.statusCode).toBe(201);
-    const firstBody = first.json();
-    expect(firstBody.idempotentReplay).toBe(false);
-    expect(firstBody.countersImported).toBe(2);
-    expect(firstBody.eventsImported).toBe(5);
-    expect(firstBody.payloadSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(firstBody.counters).toHaveLength(2);
-
-    const pushups = firstBody.counters.find((c: { name: string }) => c.name === 'Push-ups');
-    expect(pushups.currentCount).toBe(50); // 15 + 20 + 10 + 5 = 50 (recomputed!)
-    expect(pushups.lastIncrementAmount).toBe(20);
-
-    // Verify exact millisecond timestamps and seq tie-breaking order
-    const logsRes = await app.inject({
-      method: 'GET',
-      url: `/api/v1/counters/${pushups.id}/logs`,
-      headers: { 'x-dev-user-email': ADMIN_EMAIL }
-    });
-    expect(logsRes.statusCode).toBe(200);
-    const logs = logsRes.json().logs; // DESC order
-    expect(logs.map((l: { timestampMs: number }) => l.timestampMs)).toEqual([
-      tsSame,
-      tsSame,
-      ts2,
-      ts1
-    ]);
-    expect(logs.map((l: { amountChanged: number }) => l.amountChanged)).toEqual([5, 10, 20, 15]);
-    expect(logs.map((l: { resultingCount: number }) => l.resultingCount)).toEqual([50, 45, 35, 15]);
-    expect(logs[0].seq).toBeGreaterThan(logs[1].seq);
-
-    // Replay same clientMigrationId -> 200 idempotentReplay without duplicating data
-    const replay = await app.inject({
-      method: 'POST',
-      url: '/api/v1/migrations/import',
-      headers: { 'x-dev-user-email': ADMIN_EMAIL },
-      payload
-    });
-    expect(replay.statusCode).toBe(200);
-    expect(replay.json().idempotentReplay).toBe(true);
-    expect(replay.json().countersImported).toBe(2);
-    expect(replay.json().eventsImported).toBe(5);
-    expect(replay.json().payloadSha256).toBe(firstBody.payloadSha256);
-
-    // Confirm no duplicate counters were created
-    const listAfterReplay = await app.inject({
-      method: 'GET',
       url: '/api/v1/counters',
-      headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      headers: { 'x-dev-user-email': ADMIN_EMAIL },
+      payload: {
+        name: 'Push-ups',
+        lastIncrementAmount: 20,
+        isExpanded: true,
+        sortOrder: 0
+      }
     });
-    expect(listAfterReplay.json().counters).toHaveLength(2);
-  });
+    expect(pushupsRes.statusCode).toBe(201);
+    const pushupsId = pushupsRes.json().id as string;
 
-  it('round-trips lossless JSON export and import into another user account', async () => {
+    for (const entry of [
+      { amount: 15, timestampMs: ts1 },
+      { amount: 20, timestampMs: ts2 },
+      { amount: 10, timestampMs: tsSame },
+      { amount: 5, timestampMs: tsSame }
+    ]) {
+      const incRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/counters/${pushupsId}/increment`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: entry
+      });
+      expect(incRes.statusCode).toBe(200);
+    }
+
+    const meditationRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/counters',
+      headers: { 'x-dev-user-email': ADMIN_EMAIL },
+      payload: {
+        name: 'Meditation Minutes',
+        lastIncrementAmount: 5,
+        isExpanded: false,
+        sortOrder: 1
+      }
+    });
+    expect(meditationRes.statusCode).toBe(201);
+    const meditationId = meditationRes.json().id as string;
+
+    const medIncRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/counters/${meditationId}/increment`,
+      headers: { 'x-dev-user-email': ADMIN_EMAIL },
+      payload: { amount: 12, timestampMs: ts2 }
+    });
+    expect(medIncRes.statusCode).toBe(200);
+
     const exported = await app.inject({
       method: 'GET',
       url: '/api/v1/export/json',
@@ -148,7 +126,7 @@ describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
     const jsonBackup = exported.json();
     expect(jsonBackup.schemaVersion).toBe(1);
     expect(jsonBackup.counters).toHaveLength(2);
-    expect(jsonBackup.counters[0].logs[0].timestampMs).toBe(1735689600123);
+    expect(jsonBackup.counters[0].logs[0].timestampMs).toBe(ts1);
 
     // Import into OTHER_EMAIL
     const imported = await app.inject({
@@ -172,7 +150,7 @@ describe('Bulk Room Migration & Lossless JSON IO (PGlite)', () => {
     expect(otherBackup.counters).toHaveLength(2);
     expect(otherBackup.counters[0].name).toBe('Push-ups');
     expect(otherBackup.counters[0].currentCount).toBe(50);
-    expect(otherBackup.counters[0].lastIncrementAmount).toBe(20);
+    expect(otherBackup.counters[0].lastIncrementAmount).toBe(5);
     expect(otherBackup.counters[0].isExpanded).toBe(true);
     expect(otherBackup.counters[0].sortOrder).toBe(0);
     expect(otherBackup.counters[0].logs.map((l: { timestampMs: number }) => l.timestampMs)).toEqual(

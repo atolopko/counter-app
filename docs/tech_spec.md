@@ -1,6 +1,6 @@
 # Count It! — Technical Specification
 
-This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, idempotent Room-to-Cloud migration protocol, and future web app integration plan for **Count It!**.
+This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, and future web app integration plan for **Count It!**.
 
 ---
 
@@ -10,7 +10,6 @@ This document specifies the cloud architecture, PostgreSQL 16 schema, REST API c
 flowchart LR
   subgraph Clients
     AND["Native Android App<br/>(Kotlin + Compose + Vico)<br/>com.example.counterapp"]
-    ROOM[("Legacy Room SQLite<br/>counter_database<br/>(Read-Only Archive)")]
     WEB["Future Web App<br/>(apps/web · React + Vite)"]
   end
 
@@ -34,7 +33,6 @@ flowchart LR
   WEB -.->|"Firebase JS SDK"| FB
   AND -->|"HTTPS + Bearer JWT"| CR_PROD
   AND -.->|"Hidden Dev Mode"| CR_DEV
-  AND -->|"Read-only inspect / backup"| ROOM
   WEB -.->|"Firebase Hosting /api/** rewrite"| CR_PROD
 
   CR_PROD -->|"Verify JWT"| FB
@@ -58,7 +56,7 @@ flowchart LR
 
 ## 2. PostgreSQL 16 Schema
 
-Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql).
+Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql) and [apps/api/sql/0002_drop_client_migrations.sql](../apps/api/sql/0002_drop_client_migrations.sql).
 
 ### `users`
 Stores the invite-only Google Sign-In allowlist and admin flag.
@@ -94,7 +92,7 @@ Stores each user's counters. Strictly owned by `user_id`.
 - **Index**: `idx_counters_user_sort ON counters (user_id, sort_order ASC, created_at ASC)`
 
 ### `event_logs`
-Immutable-order audit trail of every increment, adjustment, or migrated historical event.
+Immutable-order audit trail of every increment, adjustment, or imported historical event.
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
@@ -115,21 +113,7 @@ Immutable-order audit trail of every increment, adjustment, or migrated historic
 
 > **Transactional Consistency**: Whenever an event log is edited (`PATCH .../logs/:logId`), deleted (`DELETE .../logs/:logId`), or undone (`POST .../undo`), the API locks the parent counter row in a PostgreSQL transaction, recomputes `resulting_count` across the counter's ordered `(occurred_at ASC, seq ASC)` log timeline, and updates `counters.current_count` atomically.
 
-### `client_migrations`
-Tracks idempotent Room-to-Cloud bulk migrations per user.
-
-| Column | Type | Constraints | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | |
-| `user_id` | `UUID` | `NOT NULL REFERENCES users(id) ON DELETE CASCADE` | |
-| `client_migration_id` | `TEXT` | `NOT NULL` | Client-generated UUID scoped per `(envUrl, userIdentity)` |
-| `source_app_version` | `TEXT` | Nullable | Android `versionName` / `versionCode` |
-| `counters_imported` | `INT` | `NOT NULL` | Count of imported counters |
-| `events_imported` | `INT` | `NOT NULL` | Count of imported event logs |
-| `payload_sha256` | `TEXT` | `NOT NULL` | SHA-256 digest of the canonical request payload |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | |
-
-- **Unique Constraint**: `UNIQUE (user_id, client_migration_id)`
+> **Schema History**: `0001_initial_schema.sql` originally created a `client_migrations` table to support the one-time `v2.0.0` Room-to-Cloud migration bridge from `v1.0` Room SQLite. `0002_drop_client_migrations.sql` drops `client_migrations` now that the migration bridge has been retired.
 
 ---
 
@@ -181,15 +165,14 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 | `PATCH` | `/api/v1/counters/:id/logs/:logId` | Authenticated | Edits `amountChanged` and/or `timestampMs` and recomputes all subsequent `resulting_count` values and `current_count`. |
 | `DELETE` | `/api/v1/counters/:id/logs/:logId` | Authenticated | Deletes a specific log entry and recomputes all subsequent `resulting_count` values and `current_count`. |
 
-### Migration & Import / Export
+### Lossless Backup & Import / Export
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/migrations/import` | Authenticated | Idempotent bulk import from Android Room (`clientMigrationId` or `Idempotency-Key`). Returns `201` on first import, `200` with `idempotentReplay: true` on retries. |
 | `GET` | `/api/v1/export/json` | Authenticated | Exports all caller's counters and ordered event logs in lossless `schemaVersion: 1` JSON format. |
 | `POST` | `/api/v1/import/json` | Authenticated | Imports counters and event logs from a `schemaVersion: 1` lossless JSON backup. Returns `201`. |
 
-> **Note**: Legacy date-only (`MM/DD/YY`) lossy text import/export has been removed from the API and Android app; richer export features will be provided in the future sibling web app (`apps/web`).
+> **Note**: Legacy date-only (`MM/DD/YY`) lossy text import/export and the one-time `v2.0.0` Room bulk migration endpoint (`POST /api/v1/migrations/import`) have been removed; richer export features will be provided in the future sibling web app (`apps/web`).
 
 ---
 
@@ -209,29 +192,7 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 
 ---
 
-## 5. Idempotent Room-to-Cloud Migration Protocol
-
-Designed for zero-data-loss in-place upgrades of existing Android devices (`com.example.counterapp`):
-
-1. **Read-Only Legacy Inspection (`LegacyRoomReader.kt`)**:
-   - Opens the existing on-device Room database (`counter_database`) in read-only mode to count legacy counters and event logs without modifying or deleting the SQLite file.
-2. **Scoped Migration State (`MigrationStateStore.kt`)**:
-   - Computes `scopeKey = SHA-256(normalizedEnvUrl + "|" + normalizedUserIdentity)`.
-   - Persists a stable `clientMigrationId` (UUID) and completion receipt per scope in `SharedPreferences`.
-   - Because the scope includes `envUrl`, migrating into **Cloud DEV** does not block later migrating the same local archive into **Cloud PROD**.
-3. **Optional Lossless JSON Backup**:
-   - Before invoking the network import, the user can export/copy a `schemaVersion: 1` JSON backup directly from `MigrationDialog`.
-4. **Transactional & Idempotent Upload (`POST /api/v1/migrations/import`)**:
-   - Client sends `clientMigrationId`, `sourceAppVersion`, `exportedAtMs`, and all counters sorted by legacy `id` with logs sorted by `(timestampMs ASC, legacyLogId ASC)`.
-   - Server opens a single PostgreSQL transaction:
-     - Checks `client_migrations` for `(user_id, client_migration_id)`. If present, immediately returns `200 OK` with `idempotentReplay: true` and the original counts + current counters.
-     - Otherwise, inserts all counters and ordered `event_logs` (preserving exact tie order via `seq`), verifies running `resulting_count` / `current_count`, inserts the `client_migrations` receipt (with `payload_sha256`), and commits (`201 Created`).
-5. **Post-Upload Verification**:
-   - `LocalMigrationCoordinator` verifies the response counts match the local dump before marking the scope migrated. On transient network errors, the dialog stays retryable and reuses the same `clientMigrationId`.
-
----
-
-## 6. Future `apps/web` Integration Blueprint
+## 5. Future `apps/web` Integration Blueprint
 
 Adding a sibling React/Vite web application under `apps/web/` requires minimal wiring:
 1. **Workspace Package**: Create `apps/web/package.json` (`@counter-app/web`) depending on `@counter-app/shared` (already included in root `"workspaces": ["packages/*", "apps/*"]`).

@@ -2,10 +2,7 @@ package com.example.counterapp
 
 import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.ApiClientException
-import com.example.counterapp.data.BulkMigrationRequestDto
 import com.example.counterapp.data.CounterApiClient
-import com.example.counterapp.data.MigrationCounterInputDto
-import com.example.counterapp.data.MigrationLogInputDto
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.UpdateEventLogRequestDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -177,9 +174,8 @@ class CounterApiClientTest {
     }
 
     @Test
-    fun serializesAndDeserializesCountersLogsAndMigrationEndpoints() = runTest(testDispatcher) {
+    fun serializesAndDeserializesCountersAndLogsEndpoints() = runTest(testDispatcher) {
         val seenPaths = mutableListOf<String>()
-        var migrationIdempotencyKey: String? = null
 
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -206,26 +202,6 @@ class CounterApiClientTest {
                             chain,
                             200,
                             """{"counter":$SAMPLE_COUNTER_JSON,"log":$SAMPLE_LOG_JSON}"""
-                        )
-                    }
-                    req.method == "POST" && path == "/api/v1/migrations/import" -> {
-                        migrationIdempotencyKey = req.header("Idempotency-Key")
-                        jsonResponse(
-                            chain,
-                            201,
-                            """
-                            {
-                              "idempotentReplay": false,
-                              "clientMigrationId": "mig-001",
-                              "countersImported": 1,
-                              "eventsImported": 1,
-                              "migratedCounters": 1,
-                              "skippedCounters": 0,
-                              "migratedLogs": 1,
-                              "skippedLogs": 0,
-                              "counters": [$SAMPLE_COUNTER_JSON]
-                            }
-                            """.trimIndent()
                         )
                     }
                     else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
@@ -255,32 +231,9 @@ class CounterApiClientTest {
         )
         assertEquals(25, logEdit.counter.currentCount)
 
-        val migration = client.importBulkMigration(
-            BulkMigrationRequestDto(
-                clientMigrationId = "mig-001",
-                sourceAppVersion = "1.0",
-                counters = listOf(
-                    MigrationCounterInputDto(
-                        legacyCounterId = 1L,
-                        name = "Pushups",
-                        currentCount = 25,
-                        logs = listOf(
-                            MigrationLogInputDto(
-                                legacyLogId = 10L,
-                                timestampMs = 1_700_000_000_000L,
-                                amountChanged = 10,
-                                resultingCount = 25
-                            )
-                        )
-                    )
-                )
-            )
-        )
-        assertEquals("mig-001", migrationIdempotencyKey)
-        assertEquals(1, migration.migratedCounters)
-        assertEquals(1, migration.migratedLogs)
         assertTrue(seenPaths.contains("GET /api/v1/counters"))
-        assertTrue(seenPaths.contains("POST /api/v1/migrations/import"))
+        assertTrue(seenPaths.contains("POST /api/v1/counters/c1111111-1111-4111-8111-111111111111/undo"))
+        assertTrue(seenPaths.contains("PATCH /api/v1/counters/c1111111-1111-4111-8111-111111111111/logs/l1111111-1111-4111-8111-111111111111"))
     }
 
     companion object {

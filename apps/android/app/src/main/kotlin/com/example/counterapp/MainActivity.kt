@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,25 +30,22 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.ServerConfigStore
 import com.example.counterapp.data.SharedPrefsServerConfigStore
-import com.example.counterapp.data.migration.LocalMigrationCoordinator
-import com.example.counterapp.data.migration.PendingMigrationInfo
-import com.example.counterapp.data.migration.RoomLegacyDataSource
-import com.example.counterapp.data.migration.SharedPrefsMigrationStateStore
 import com.example.counterapp.ui.HistoryViewModel
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.components.DevModeSettingsDialog
 import com.example.counterapp.ui.components.GoogleSignInGate
-import com.example.counterapp.ui.components.MigrationDialog
-import com.example.counterapp.ui.components.MigrationDialogUiState
 import com.example.counterapp.ui.screens.HistoryScreen
 import com.example.counterapp.ui.screens.HomeScreen
 import com.example.counterapp.ui.theme.CounterAppTheme
-import com.example.counterapp.util.AppVersion
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Best-effort cleanup of legacy v1.0 Room DB and v2.0.0 migration prefs
+        runCatching { applicationContext.deleteDatabase("counter_database") }
+        runCatching { applicationContext.deleteSharedPreferences("counterapp_migration_prefs") }
 
         val serverConfigStore = SharedPrefsServerConfigStore(applicationContext)
         val authSessionManager = FirebaseAuthSessionManager()
@@ -58,19 +54,13 @@ class MainActivity : ComponentActivity() {
             idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
         )
         val cloudRepository = CloudCounterRepository(apiClient)
-        val migrationCoordinator = LocalMigrationCoordinator(
-            legacyDataSource = RoomLegacyDataSource(applicationContext),
-            stateStore = SharedPrefsMigrationStateStore(applicationContext),
-            apiClient = apiClient
-        )
 
         setContent {
             CounterAppTheme {
                 CounterAppRoot(
                     cloudRepository = cloudRepository,
                     serverConfigStore = serverConfigStore,
-                    authSessionManager = authSessionManager,
-                    migrationCoordinator = migrationCoordinator
+                    authSessionManager = authSessionManager
                 )
             }
         }
@@ -81,8 +71,7 @@ class MainActivity : ComponentActivity() {
 fun CounterAppRoot(
     cloudRepository: CloudCounterRepository,
     serverConfigStore: ServerConfigStore,
-    authSessionManager: AuthSessionManager,
-    migrationCoordinator: LocalMigrationCoordinator? = null
+    authSessionManager: AuthSessionManager
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -93,12 +82,6 @@ fun CounterAppRoot(
     var isSigningIn by remember { mutableStateOf(false) }
     var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
-    var migrationInfo by remember { mutableStateOf<PendingMigrationInfo?>(null) }
-    var showMigrationDialog by remember { mutableStateOf(false) }
-    var migrationUiState by remember { mutableStateOf<MigrationDialogUiState>(MigrationDialogUiState.Ready) }
-    var dismissedMigrationScopes by remember { mutableStateOf(setOf<String>()) }
-    var migrationRefreshSignal by remember { mutableIntStateOf(0) }
-
     val updateServerConfig: (ServerConfig) -> Unit = { next ->
         serverConfigStore.save(next)
         serverConfig = next
@@ -107,35 +90,6 @@ fun CounterAppRoot(
 
     val requiresGoogleSignIn =
         serverConfig.authMode == AndroidAuthMode.FIREBASE && signedInUser == null
-
-    val activeUserIdentity: String? = when (serverConfig.authMode) {
-        AndroidAuthMode.FIREBASE ->
-            signedInUser?.email?.takeIf { it.isNotBlank() } ?: signedInUser?.uid
-        AndroidAuthMode.DEV ->
-            serverConfig.devEmail.trim().ifBlank { ServerConfig.DEFAULT_DEV_EMAIL }
-    }
-
-    val activeScopeKey = activeUserIdentity?.let { "${serverConfig.normalizedBaseUrl}|$it" }
-
-    LaunchedEffect(migrationCoordinator, requiresGoogleSignIn, serverConfig.normalizedBaseUrl, activeUserIdentity) {
-        if (migrationCoordinator == null || requiresGoogleSignIn || activeUserIdentity == null) {
-            showMigrationDialog = false
-            return@LaunchedEffect
-        }
-
-        val info = runCatching {
-            migrationCoordinator.inspectPendingMigration(
-                envUrl = serverConfig.normalizedBaseUrl,
-                userIdentity = activeUserIdentity
-            )
-        }.getOrNull()
-        migrationInfo = info
-
-        if (info?.isPending == true && activeScopeKey != null && activeScopeKey !in dismissedMigrationScopes) {
-            migrationUiState = MigrationDialogUiState.Ready
-            showMigrationDialog = true
-        }
-    }
 
     if (requiresGoogleSignIn) {
         GoogleSignInGate(
@@ -166,12 +120,6 @@ fun CounterAppRoot(
             cloudRepository = cloudRepository,
             serverConfig = serverConfig,
             signedInUser = signedInUser,
-            hasPendingLocalMigration = migrationInfo?.isPending == true,
-            migrationRefreshSignal = migrationRefreshSignal,
-            onOpenMigrationDialog = {
-                migrationUiState = MigrationDialogUiState.Ready
-                showMigrationDialog = true
-            },
             onLongPressTitle = { showDevModeDialog = true },
             onOpenDevMode = { showDevModeDialog = true },
             onSwitchToProd = { updateServerConfig(ServerConfig()) },
@@ -183,66 +131,9 @@ fun CounterAppRoot(
         )
     }
 
-    if (showMigrationDialog && migrationInfo != null && activeUserIdentity != null && migrationCoordinator != null) {
-        MigrationDialog(
-            snapshot = migrationInfo!!.snapshot,
-            environmentLabel = serverConfig.environmentLabel,
-            userIdentity = activeUserIdentity,
-            uiState = migrationUiState,
-            onMigrateNow = {
-                if (migrationUiState !is MigrationDialogUiState.Migrating) {
-                    migrationUiState = MigrationDialogUiState.Migrating
-                    coroutineScope.launch {
-                        val result = runCatching {
-                            migrationCoordinator.executeMigration(
-                                envUrl = serverConfig.normalizedBaseUrl,
-                                userIdentity = activeUserIdentity,
-                                sourceAppVersion = AppVersion.versionName
-                            )
-                        }
-                        result.onSuccess { execResult ->
-                            migrationUiState = MigrationDialogUiState.Success(
-                                countersImported = execResult.countersImported,
-                                eventsImported = execResult.eventsImported,
-                                replayed = execResult.replayed
-                            )
-                            migrationInfo = runCatching {
-                                migrationCoordinator.inspectPendingMigration(
-                                    envUrl = serverConfig.normalizedBaseUrl,
-                                    userIdentity = activeUserIdentity
-                                )
-                            }.getOrElse { migrationInfo }
-                            migrationRefreshSignal += 1
-                        }.onFailure { err ->
-                            migrationUiState = MigrationDialogUiState.Error(
-                                err.message ?: "Migration failed. Please check your connection and retry."
-                            )
-                        }
-                    }
-                }
-            },
-            onSkipForNow = {
-                if (activeScopeKey != null) {
-                    dismissedMigrationScopes = dismissedMigrationScopes + activeScopeKey
-                }
-                showMigrationDialog = false
-            },
-            onDone = {
-                showMigrationDialog = false
-            }
-        )
-    }
-
     if (showDevModeDialog) {
         DevModeSettingsDialog(
             currentConfig = serverConfig,
-            migrationInfo = migrationInfo,
-            canOpenMigrationDialog = !requiresGoogleSignIn && activeUserIdentity != null && migrationCoordinator != null,
-            onOpenMigrationDialog = {
-                showDevModeDialog = false
-                migrationUiState = MigrationDialogUiState.Ready
-                showMigrationDialog = true
-            },
             onDismiss = { showDevModeDialog = false },
             onSave = { nextConfig ->
                 updateServerConfig(nextConfig)
@@ -257,9 +148,6 @@ fun AppNavigation(
     cloudRepository: CloudCounterRepository,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
-    hasPendingLocalMigration: Boolean = false,
-    migrationRefreshSignal: Int = 0,
-    onOpenMigrationDialog: () -> Unit = {},
     onLongPressTitle: () -> Unit = {},
     onOpenDevMode: () -> Unit = {},
     onSwitchToProd: () -> Unit = {},
@@ -278,7 +166,7 @@ fun AppNavigation(
                 }
             )
             var hasObservedInitialConfig by remember { mutableStateOf(false) }
-            LaunchedEffect(serverConfig, signedInUser?.uid, migrationRefreshSignal) {
+            LaunchedEffect(serverConfig, signedInUser?.uid) {
                 if (hasObservedInitialConfig) {
                     viewModel.refresh()
                 } else {
@@ -290,8 +178,6 @@ fun AppNavigation(
                 onNavigateToHistory = { id -> navController.navigate("history/$id") },
                 serverConfig = serverConfig,
                 signedInUser = signedInUser,
-                hasPendingLocalMigration = hasPendingLocalMigration,
-                onOpenMigrationDialog = onOpenMigrationDialog,
                 onLongPressTitle = onLongPressTitle,
                 onOpenDevMode = onOpenDevMode,
                 onSwitchToProd = onSwitchToProd,

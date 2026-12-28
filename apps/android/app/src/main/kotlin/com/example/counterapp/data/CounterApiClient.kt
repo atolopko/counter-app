@@ -217,18 +217,8 @@ class CounterApiClient(
         execute("DELETE", "/api/v1/counters/$counterId/logs/$logId")
 
     // =========================================================================
-    // Bulk Migration & Import / Export
+    // Lossless JSON Import / Export
     // =========================================================================
-
-    suspend fun importBulkMigration(
-        request: BulkMigrationRequestDto,
-        idempotencyKey: String? = request.clientMigrationId
-    ): BulkMigrationResponseDto = execute(
-        method = "POST",
-        path = "/api/v1/migrations/import",
-        bodyJson = json.encodeToString(request),
-        idempotencyKey = idempotencyKey
-    )
 
     suspend fun exportJson(): LosslessExportPayloadDto =
         execute("GET", "/api/v1/export/json")
