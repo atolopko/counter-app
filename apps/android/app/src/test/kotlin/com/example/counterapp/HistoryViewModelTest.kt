@@ -63,27 +63,50 @@ class HistoryViewModelTest {
             zoneId = zone,
             todayProvider = { today }
         )
-        val statsJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.dailyStats.collect {}
+        val aggregationJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.windowAggregation.collect {}
         }
 
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals("Pullups", viewModel.counter.value?.name)
         assertEquals(3, viewModel.logs.value.size)
+        assertEquals(HistoryRange.WEEK, viewModel.selectedRange.value)
 
-        // Default 7d range: 7 days, starting cumulative = 10 from 10 days ago
-        val stats7d = viewModel.dailyStats.value
-        assertEquals(7, stats7d.size)
-        assertEquals(10, stats7d.first().cumulative)
-        assertEquals(0, stats7d.first().added)
-        assertEquals(20, stats7d.last().cumulative)
-        assertEquals(15, stats7d.last().added)
+        // Default WEEK range: 7 daily buckets, openingCount = 10 from 10 days ago
+        val weekAgg = viewModel.windowAggregation.value
+        assertEquals(7, weekAgg.buckets.size)
+        assertEquals(10, weekAgg.openingCount)
+        assertEquals(10, weekAgg.buckets.first().openingCount)
+        assertEquals(0, weekAgg.buckets.first().delta)
+        assertEquals(20, weekAgg.buckets.last().openingCount)
+        assertEquals(15, weekAgg.buckets.last().delta)
+        assertEquals(35, weekAgg.buckets.last().closingCount)
+        // Grouped log rows: newest-first (today, 2 days ago)
+        assertEquals(2, weekAgg.groupedLogRows.size)
+        assertEquals(today, weekAgg.groupedLogRows[0].startDate)
+        assertEquals(today.minusDays(2), weekAgg.groupedLogRows[1].startDate)
 
-        // Switch to ALL range: spans 11 days (today - 10 .. today)
-        viewModel.setRange(HistoryRange.ALL)
+        // Switch to DAY range: 24 hourly buckets, only today's log in windowLogs
+        viewModel.setRange(HistoryRange.DAY)
         testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(11, viewModel.dailyStats.value.size)
+        val dayAgg = viewModel.windowAggregation.value
+        assertEquals(24, dayAgg.buckets.size)
+        assertEquals(20, dayAgg.openingCount)
+        assertEquals(listOf("l-3"), dayAgg.windowLogs.map { it.id })
+
+        // Switch to FOUR_WEEKS range: 4 7-day buckets covering all 3 logs
+        viewModel.setRange(HistoryRange.FOUR_WEEKS)
+        testDispatcher.scheduler.advanceUntilIdle()
+        val fourWeeksAgg = viewModel.windowAggregation.value
+        assertEquals(4, fourWeeksAgg.buckets.size)
+        assertEquals(0, fourWeeksAgg.openingCount)
+        assertEquals(2, fourWeeksAgg.groupedLogRows.size)
+
+        // Switch to YEAR range: 12 monthly buckets
+        viewModel.setRange(HistoryRange.YEAR)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(12, viewModel.windowAggregation.value.buckets.size)
 
         // Edit log l-2 from 10 -> 25 (total becomes 50)
         viewModel.updateLog("l-2", 25, twoDaysAgoMs)
@@ -97,7 +120,7 @@ class HistoryViewModelTest {
         assertEquals(40, viewModel.counter.value?.currentCount)
         assertEquals(2, viewModel.logs.value.size)
 
-        statsJob.cancel()
+        aggregationJob.cancel()
     }
 
     @Test
