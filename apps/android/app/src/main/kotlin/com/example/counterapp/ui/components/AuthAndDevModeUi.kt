@@ -65,8 +65,8 @@ import com.example.counterapp.data.migration.PendingMigrationInfo
 import com.example.counterapp.util.AppVersion
 
 private enum class ServerPreset(val label: String) {
-    CLOUD_PROD("Cloud PROD"),
-    CLOUD_DEV("Cloud DEV"),
+    CLOUD_PROD("PROD"),
+    CLOUD_DEV("DEV"),
     LOCAL("Local")
 }
 
@@ -360,7 +360,9 @@ fun DevModeSettingsDialog(
                             Text(
                                 text = preset.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
