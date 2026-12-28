@@ -114,6 +114,88 @@ class HistoryChartTest {
     }
 
     @Test
+    fun computeYAxisScale_expandsForPrimaryGoalValuesAndHandlesFlatEdgeCases() {
+        // Unreached primary goal in Total mode expands maxY without forcing 0
+        val totalScale = computeYAxisScale(
+            values = listOf(1200, 1205, 1210),
+            primaryGoalValues = listOf(1250)
+        )
+        assertEquals(1200, totalScale.minY)
+        assertEquals(1250, totalScale.maxY)
+        assertStrictlyIncreasing(totalScale.ticks)
+
+        // Unreached primary goal in Added bar mode expands maxY
+        val deltaScale = computeYAxisScale(
+            values = listOf(0, 5, 20),
+            primaryGoalValues = listOf(50)
+        )
+        assertEquals(0, deltaScale.minY)
+        assertEquals(50, deltaScale.maxY)
+        assertStrictlyIncreasing(deltaScale.ticks)
+
+        // Surpassed primary goal below window min expands minY so it stays visible
+        val belowMinScale = computeYAxisScale(
+            values = listOf(100, 110, 120),
+            primaryGoalValues = listOf(50)
+        )
+        assertEquals(50, belowMinScale.minY)
+        assertEquals(120, belowMinScale.maxY)
+        assertStrictlyIncreasing(belowMinScale.ticks)
+
+        // Flat all-zero window + primary goal -> cleanly 0..50
+        val flatZeroWithGoal = computeYAxisScale(
+            values = listOf(0, 0, 0),
+            primaryGoalValues = listOf(50)
+        )
+        assertEquals(0, flatZeroWithGoal.minY)
+        assertEquals(50, flatZeroWithGoal.maxY)
+        assertStrictlyIncreasing(flatZeroWithGoal.ticks)
+
+        // Flat non-zero opening baseline (no taps yet today) + Daily primary target -> 1200..1250
+        val flatBaselineWithGoal = computeYAxisScale(
+            values = listOf(1200, 1200, 1200),
+            primaryGoalValues = listOf(1250)
+        )
+        assertEquals(1200, flatBaselineWithGoal.minY)
+        assertEquals(1250, flatBaselineWithGoal.maxY)
+        assertStrictlyIncreasing(flatBaselineWithGoal.ticks)
+
+        // Flat window exactly equal to primary goal -> symmetric padding around 1250
+        val flatEqualToGoal = computeYAxisScale(
+            values = listOf(1250, 1250),
+            primaryGoalValues = listOf(1250)
+        )
+        assertEquals(1125, flatEqualToGoal.minY)
+        assertEquals(1375, flatEqualToGoal.maxY)
+        assertTrue(1250 in flatEqualToGoal.ticks)
+    }
+
+    @Test
+    fun computeYAxisScale_andFilterVisibleGoalLines_includesPrimaryAndClipsOutOfRangeSecondary() {
+        val goalLines = listOf(
+            ChartGoalLine(label = "Daily", value = 1250, color = Color.Blue, isPrimary = true),
+            ChartGoalLine(label = "Weekly", value = 1240, color = Color.Green, isPrimary = false),
+            ChartGoalLine(label = "Monthly", value = 1600, color = Color.Yellow, isPrimary = false),
+            ChartGoalLine(label = "Yearly", value = 5000, color = Color.Magenta, isPrimary = false)
+        )
+
+        val primaryValues = goalLines.filter { it.isPrimary }.map { it.value }
+        val scale = computeYAxisScale(
+            values = listOf(1200, 1208, 1215),
+            primaryGoalValues = primaryValues
+        )
+
+        // Scale expands to include primary Daily (1250), NOT Monthly (1600) or Yearly (5000)
+        assertEquals(1200, scale.minY)
+        assertEquals(1250, scale.maxY)
+
+        // Visible goals include primary Daily (1250) and in-range secondary Weekly (1240),
+        // while clipping out-of-range Monthly (1600) and Yearly (5000)
+        val visible = filterVisibleGoalLines(goalLines, scale)
+        assertEquals(listOf("Daily", "Weekly"), visible.map { it.label })
+    }
+
+    @Test
     fun filterVisibleGoalLines_clipsOutOfRangeGoalsAndPreservesBounds() {
         val scale = ChartYAxisScale(minY = 1200, maxY = 1260, ticks = listOf(1200, 1215, 1230, 1245, 1260))
         val goals = listOf(

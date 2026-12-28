@@ -56,7 +56,8 @@ data class ChartBucketPoint(
 data class ChartGoalLine(
     val label: String,
     val value: Int,
-    val color: Color
+    val color: Color,
+    val isPrimary: Boolean = false
 )
 
 data class ChartYAxisScale(
@@ -66,37 +67,47 @@ data class ChartYAxisScale(
 )
 
 /**
- * Computes window-scoped Y-axis bounds strictly from the values present in the selected time window.
+ * Computes window-scoped Y-axis bounds from the values present in the selected time window,
+ * expanded to include any [primaryGoalValues] so the matching timescale goal line is always
+ * visible even before the user reaches it. Non-primary longer-timescale goals are intentionally
+ * excluded here and clipped by [filterVisibleGoalLines].
  *
- * - When `values` is empty, returns a safe default scale `0..4`.
- * - When `min < max`, keeps `minY == min` and `maxY == max` without stretching to `0`.
- * - When `min == max`, pads symmetrically (`0..4` for `0`; `v ± max(1, |v| / 10)` for non-zero)
+ * - When both `values` and `primaryGoalValues` are empty, returns a safe default scale `0..4`.
+ * - When `rawMin < rawMax`, keeps `minY == rawMin` and `maxY == rawMax` without stretching to `0`.
+ * - When `rawMin == rawMax`, pads symmetrically (`0..4` for `0`; `v ± max(1, |v| / 10)` for non-zero)
  *   so `maxY > minY` and coordinate mapping never divides by zero.
  */
-fun computeYAxisScale(values: List<Int>): ChartYAxisScale {
-    if (values.isEmpty()) {
+fun computeYAxisScale(
+    values: List<Int>,
+    primaryGoalValues: List<Int> = emptyList()
+): ChartYAxisScale {
+    if (values.isEmpty() && primaryGoalValues.isEmpty()) {
         return ChartYAxisScale(minY = 0, maxY = 4, ticks = listOf(0, 1, 2, 3, 4))
     }
 
-    var dataMin = values.first()
-    var dataMax = values.first()
+    var rawMin = if (values.isNotEmpty()) values.first() else primaryGoalValues.first()
+    var rawMax = rawMin
     for (v in values) {
-        if (v < dataMin) dataMin = v
-        if (v > dataMax) dataMax = v
+        if (v < rawMin) rawMin = v
+        if (v > rawMax) rawMax = v
+    }
+    for (goalValue in primaryGoalValues) {
+        if (goalValue < rawMin) rawMin = goalValue
+        if (goalValue > rawMax) rawMax = goalValue
     }
 
     val minY: Int
     val maxY: Int
-    if (dataMin < dataMax) {
-        minY = dataMin
-        maxY = dataMax
-    } else if (dataMin == 0) {
+    if (rawMin < rawMax) {
+        minY = rawMin
+        maxY = rawMax
+    } else if (rawMin == 0) {
         minY = 0
         maxY = 4
     } else {
-        val pad = maxOf(1L, abs(dataMin.toLong()) / 10L)
-        minY = (dataMin.toLong() - pad).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
-        maxY = (dataMax.toLong() + pad).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val pad = maxOf(1L, abs(rawMin.toLong()) / 10L)
+        minY = (rawMin.toLong() - pad).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
+        maxY = (rawMax.toLong() + pad).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     val ticks = buildYAxisTicks(minY, maxY)
@@ -226,7 +237,12 @@ fun HistoryChart(
             ChartMode.CUMULATIVE -> points.map { it.cumulative }
         }
     }
-    val scale = remember(values) { computeYAxisScale(values) }
+    val primaryGoalValues = remember(goalLines) {
+        goalLines.filter { it.isPrimary }.map { it.value }
+    }
+    val scale = remember(values, primaryGoalValues) {
+        computeYAxisScale(values, primaryGoalValues)
+    }
     val visibleGoals = remember(goalLines, scale) { filterVisibleGoalLines(goalLines, scale) }
 
     val textMeasurer = rememberTextMeasurer()
