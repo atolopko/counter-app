@@ -40,6 +40,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -93,6 +96,7 @@ import com.example.counterapp.auth.SignedInGoogleUser
 import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.data.ServerConfig
+import com.example.counterapp.data.sync.SyncStatus
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.adjustIncrementByStep
 import com.example.counterapp.ui.components.AccountMenuButton
@@ -120,10 +124,12 @@ fun HomeScreen(
     val counters by viewModel.counters.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
+    val syncStatus by viewModel.syncStatus.collectAsState()
     val haptic = LocalHapticFeedback.current
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingCounter by remember { mutableStateOf<CloudCounter?>(null) }
+    var showSyncStatusDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -141,6 +147,10 @@ fun HomeScreen(
                     )
                 },
                 actions = {
+                    SyncStatusIconButton(
+                        syncStatus = syncStatus,
+                        onClick = { showSyncStatusDialog = true }
+                    )
                     IconButton(
                         onClick = { viewModel.refresh() },
                         enabled = !isLoading
@@ -293,6 +303,17 @@ fun HomeScreen(
         }
     }
 
+    if (showSyncStatusDialog) {
+        SyncStatusDialog(
+            syncStatus = syncStatus,
+            onRetryNow = {
+                viewModel.retrySync()
+                showSyncStatusDialog = false
+            },
+            onDismiss = { showSyncStatusDialog = false }
+        )
+    }
+
     if (showAddDialog) {
         AddEditCounterDialog(
             onDismiss = { showAddDialog = false },
@@ -343,6 +364,109 @@ fun HomeScreen(
             }
         )
     }
+}
+
+@Composable
+fun SyncStatusIconButton(
+    syncStatus: SyncStatus,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (icon, contentDescription, tint) = when (syncStatus) {
+        SyncStatus.Saved -> Triple(
+            Icons.Default.CloudDone,
+            "All changes saved",
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        is SyncStatus.Syncing -> Triple(
+            Icons.Default.CloudUpload,
+            "Saving changes",
+            MaterialTheme.colorScheme.primary
+        )
+
+        is SyncStatus.PendingRetry -> Triple(
+            Icons.Default.CloudOff,
+            "Unsaved changes",
+            MaterialTheme.colorScheme.error
+        )
+    }
+
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+fun SyncStatusDialog(
+    syncStatus: SyncStatus,
+    onRetryNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pendingCount = when (syncStatus) {
+        SyncStatus.Saved -> 0
+        is SyncStatus.Syncing -> syncStatus.pendingCount
+        is SyncStatus.PendingRetry -> syncStatus.pendingCount
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sync Status") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (syncStatus) {
+                    SyncStatus.Saved -> {
+                        Text("All changes saved to cloud.")
+                    }
+
+                    is SyncStatus.Syncing -> {
+                        val noun = if (syncStatus.pendingCount == 1) "update" else "updates"
+                        Text("Saving ${syncStatus.pendingCount} $noun...")
+                    }
+
+                    is SyncStatus.PendingRetry -> {
+                        val noun = if (syncStatus.pendingCount == 1) "update" else "updates"
+                        Text("${syncStatus.pendingCount} $noun saved locally and waiting to sync.")
+                        if (!syncStatus.lastError.isNullOrBlank()) {
+                            Text(
+                                text = "Last error: ${syncStatus.lastError}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (pendingCount > 0) {
+                TextButton(onClick = onRetryNow) {
+                    Text("Retry now")
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        },
+        dismissButton = if (pendingCount > 0) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        } else {
+            null
+        }
+    )
 }
 
 @Composable

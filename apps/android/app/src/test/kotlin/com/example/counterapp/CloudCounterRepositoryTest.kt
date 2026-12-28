@@ -74,10 +74,17 @@ class CloudCounterRepositoryTest {
 
         val first = repository.incrementCounter(COUNTER_ID, 10)
         val second = repository.incrementCounter(COUNTER_ID, 10)
+        val explicit = repository.incrementCounter(
+            counterId = COUNTER_ID,
+            amount = 10,
+            timestampMs = 1_700_000_000_999L,
+            idempotencyKey = "client-evt-explicit"
+        )
         assertEquals(25, first.counter.currentCount)
         assertEquals(5, first.counter.incrementStep)
         assertEquals(25, second.counter.currentCount)
-        assertEquals(listOf("idem-1", "idem-2"), seenIdempotencyKeys)
+        assertEquals(25, explicit.counter.currentCount)
+        assertEquals(listOf("idem-1", "idem-2", "client-evt-explicit"), seenIdempotencyKeys)
     }
 
     @Test

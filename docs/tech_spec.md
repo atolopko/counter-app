@@ -51,6 +51,10 @@ flowchart LR
   - **Cloud / Neon**: `pg.Pool` over pooled `DATABASE_URL` (`-pooler` hostname) for runtime queries, and direct `DATABASE_URL_UNPOOLED` for startup/CLI SQL migrations.
   - **Local / Test**: Embedded PostgreSQL 16 via `@electric-sql/pglite` when `FORCE_PGLITE=true` or in Vitest (`NODE_ENV=test`), requiring zero local Docker containers.
 - **Scale-to-Zero**: Cloud Run services run with `min-instances=0`, `max-instances=2`, `1 vCPU`, `512Mi` memory. Startup runs SQL migrations idempotently before listening.
+- **Android Optimistic Outbox & Sync (`apps/android/.../data/sync/`)**:
+  - Counter increments update UI state (`currentCount`, daily/weekly/monthly/yearly totals, and `latestLog`) immediately on tap and persist durably to `filesDir/pending_increments.json` via atomic temp-file-and-rename (`FilePendingIncrementStore`) before dispatching HTTP.
+  - `IncrementSyncCoordinator` drains queued items per active `(normalizedBaseUrl, authScope)` in single-flight FIFO order, sending each tap's exact `timestampMs` and stable `Idempotency-Key` (`clientEventId`), with bounded exponential backoff (`2s` → `4s` → `8s` → `16s` → `30s`) on transient errors and eviction + server reconciliation on permanent `400`/`404`/`409` errors.
+  - Strict scope isolation ensures `DEV`/Local queued writes never flush into `PROD` or another signed-in account, and `HomeScreen` surfaces sync state (`Saved`, `Syncing`, `PendingRetry`) via a top-bar cloud icon and status/retry dialog.
 
 ---
 

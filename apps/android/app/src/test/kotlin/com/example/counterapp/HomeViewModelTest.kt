@@ -10,18 +10,25 @@ import com.example.counterapp.data.CloudUndoResult
 import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.PatchField
 import com.example.counterapp.data.ServerConfig
+import com.example.counterapp.data.sync.InMemoryPendingIncrementStore
+import com.example.counterapp.data.sync.IncrementSyncCoordinator
+import com.example.counterapp.data.sync.SyncStatus
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.PeriodBoundaries
 import com.example.counterapp.ui.adjustIncrementByStep
 import com.example.counterapp.ui.computeGoalProgressPercent
 import com.example.counterapp.ui.computePeriodBoundaries
 import com.example.counterapp.ui.parsePositiveStep
+import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -258,11 +265,410 @@ class HomeViewModelTest {
         assertNull(afterGoalEdit.yearlyGoal)
     }
 
+    @Test
+    fun rapidConsecutiveTapsUpdateUiOptimisticallyBeforeNetworkCompletesAndOverlayOnRefresh() =
+        runTest(testDispatcher) {
+            val counter = CloudCounter(
+                id = "c-1",
+                name = "Pushups",
+                currentCount = 100,
+                lastIncrementAmount = 10,
+                dailyGoal = 50
+            )
+            fakeRepo.summaries = mutableListOf(
+                CloudCounterSummary(
+                    counter = counter,
+                    addedToday = 10,
+                    addedThisWeek = 40,
+                    addedThisMonth = 70,
+                    addedThisYear = 100,
+                    latestLog = CloudEventLog("l-0", "c-1", seq = 1, timestamp = dayStartMs + 100L, amountChanged = 10, resultingCount = 100)
+                )
+            )
+            val blockNetwork = CompletableDeferred<Unit>()
+            fakeRepo.incrementGate = blockNetwork
+
+            var now = dayStartMs + 10_000L
+            val store = InMemoryPendingIncrementStore()
+            var eventSeq = 0
+            val coordinator = IncrementSyncCoordinator(
+                repository = fakeRepo,
+                store = store,
+                scope = this,
+                activeScopeProvider = { "prod|firebase:user@example.com" },
+                idGenerator = { "evt-${++eventSeq}" },
+                clock = { now }
+            )
+            val viewModel = HomeViewModel(
+                repository = fakeRepo,
+                periodBoundariesProvider = { testBoundaries },
+                syncCoordinator = coordinator,
+                activeScopeKeyProvider = { "prod|firebase:user@example.com" },
+                clock = { now }
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+
+            // 3 rapid taps BEFORE any network response returns
+            viewModel.incrementCounter(counter, 10)
+            now += 1000L
+            viewModel.incrementCounter(counter, 10)
+            now += 1000L
+            viewModel.incrementCounter(counter, 5)
+
+            // UI updated immediately and synchronously before scheduler advances!
+            val immediate = viewModel.counters.value.single()
+            assertEquals(125, immediate.counter.currentCount)
+            assertEquals(35, immediate.addedToday)
+            assertEquals(65, immediate.addedThisWeek)
+            assertEquals(95, immediate.addedThisMonth)
+            assertEquals(125, immediate.addedThisYear)
+            assertEquals("pending:evt-3", immediate.latestLog?.id)
+            assertEquals(5, immediate.latestLog?.amountChanged)
+            assertEquals(125, immediate.latestLog?.resultingCount)
+            assertEquals(3, store.loadAll().size)
+
+            // Manual refresh while all 3 writes are still pending/in-flight must NOT jump counts backward!
+            runCurrent()
+            assertEquals(SyncStatus.Syncing(3), viewModel.syncStatus.value)
+            viewModel.refresh()
+            runCurrent()
+
+            val afterRefreshWhilePending = viewModel.counters.value.single()
+            assertEquals(125, afterRefreshWhilePending.counter.currentCount)
+            assertEquals(35, afterRefreshWhilePending.addedToday)
+            assertEquals(65, afterRefreshWhilePending.addedThisWeek)
+            assertEquals(95, afterRefreshWhilePending.addedThisMonth)
+            assertEquals(125, afterRefreshWhilePending.addedThisYear)
+            assertEquals("pending:evt-3", afterRefreshWhilePending.latestLog?.id)
+
+            // Release network gate -> all 3 drain in FIFO order -> Saved
+            blockNetwork.complete(Unit)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+            assertEquals(125, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(listOf("evt-1", "evt-2", "evt-3"), fakeRepo.incrementKeysSeen)
+            assertEquals(
+                listOf(dayStartMs + 10_000L, dayStartMs + 11_000L, dayStartMs + 12_000L),
+                fakeRepo.incrementTimestampsSeen
+            )
+        }
+
+    @Test
+    fun undoCancelsUnsentLocalIncrementWithoutCallingServerUndoAndDeleteDropsPending() =
+        runTest(testDispatcher) {
+            val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+            val serverLog = CloudEventLog("l-0", "c-1", seq = 1, timestamp = dayStartMs + 500L, amountChanged = 5, resultingCount = 50)
+            fakeRepo.summaries = mutableListOf(
+                CloudCounterSummary(
+                    counter = counter,
+                    addedToday = 5,
+                    addedThisWeek = 5,
+                    addedThisMonth = 5,
+                    addedThisYear = 5,
+                    latestLog = serverLog
+                )
+            )
+            val store = InMemoryPendingIncrementStore()
+            val coordinator = IncrementSyncCoordinator(
+                repository = fakeRepo,
+                store = store,
+                scope = this,
+                activeScopeProvider = { "scope-1" },
+                clock = { dayStartMs + 5_000L }
+            )
+            val viewModel = HomeViewModel(
+                repository = fakeRepo,
+                periodBoundariesProvider = { testBoundaries },
+                syncCoordinator = coordinator,
+                activeScopeKeyProvider = { "scope-1" },
+                clock = { dayStartMs + 5_000L }
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Simulate offline failure so increment stays unsent in queue (PendingRetry)
+            fakeRepo.incrementError = IOException("Offline")
+            viewModel.incrementCounter(counter, 10)
+            runCurrent()
+
+            assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(15, viewModel.counters.value.single().addedToday)
+            assertTrue(viewModel.syncStatus.value is SyncStatus.PendingRetry)
+
+            // Undo cancels local unsent increment immediately without calling server /undo!
+            viewModel.undoLastIncrement(viewModel.counters.value.single().counter)
+            runCurrent()
+
+            assertEquals(0, fakeRepo.undoCalls)
+            assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(5, viewModel.counters.value.single().addedToday)
+            assertEquals(5, viewModel.counters.value.single().addedThisWeek)
+            assertEquals(5, viewModel.counters.value.single().addedThisMonth)
+            assertEquals(5, viewModel.counters.value.single().addedThisYear)
+            assertEquals("l-0", viewModel.counters.value.single().latestLog?.id)
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+            assertTrue(store.loadAll().isEmpty())
+
+            // Enqueue another offline increment, then delete counter -> pending item is dropped
+            viewModel.incrementCounter(viewModel.counters.value.single().counter, 10)
+            runCurrent()
+            assertEquals(1, store.loadAll().size)
+            assertTrue(viewModel.syncStatus.value is SyncStatus.PendingRetry)
+
+            viewModel.deleteCounter(viewModel.counters.value.single().counter)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertTrue(viewModel.counters.value.isEmpty())
+            assertTrue(store.loadAll().isEmpty())
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+        }
+
+    @Test
+    fun idempotentReplayRemovesPendingItemWithoutDoubleCounting() = runTest(testDispatcher) {
+        // Simulate crash after server already processed evt-crash (count=60, addedToday=15),
+        // while client outbox still has evt-crash persisted on disk.
+        val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 60, lastIncrementAmount = 10)
+        val serverLog = CloudEventLog("l-1", "c-1", seq = 2, timestamp = dayStartMs + 5_000L, amountChanged = 10, resultingCount = 60)
+        fakeRepo.summaries = mutableListOf(
+            CloudCounterSummary(
+                counter = counter,
+                addedToday = 15,
+                addedThisWeek = 15,
+                addedThisMonth = 15,
+                addedThisYear = 15,
+                latestLog = serverLog
+            )
+        )
+        fakeRepo.nextIncrementIsIdempotentReplay = true
+
+        val store = InMemoryPendingIncrementStore(
+            listOf(
+                com.example.counterapp.data.sync.PendingIncrement(
+                    clientEventId = "evt-crash",
+                    scopeKey = "scope-1",
+                    counterId = "c-1",
+                    amount = 10,
+                    timestampMs = dayStartMs + 5_000L,
+                    createdAtMs = dayStartMs + 5_000L
+                )
+            )
+        )
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 6_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+        assertTrue(store.loadAll().isEmpty())
+        // Reconciled back to exact server truth (60, addedToday=15), zero double-counting!
+        assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+        assertEquals(15, viewModel.counters.value.single().addedToday)
+    }
+
+    @Test
+    fun updateCounterPreservesOptimisticCountWhenPatchReturnsStaleServerCount() = runTest(testDispatcher) {
+        val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10, isExpanded = true)
+        fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+        val incrementGate = CompletableDeferred<Unit>()
+        fakeRepo.incrementGate = incrementGate
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Tap +10 while increment is held in-flight (server still has currentCount = 50)
+        viewModel.incrementCounter(counter, 10)
+        runCurrent()
+        assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+
+        // Collapse card -> PATCH completes immediately with stale server currentCount = 50
+        viewModel.updateCounter(viewModel.counters.value.single().counter.copy(isExpanded = false))
+        runCurrent()
+
+        val afterPatch = viewModel.counters.value.single().counter
+        assertFalse(afterPatch.isExpanded)
+        assertEquals(60, afterPatch.currentCount)
+
+        incrementGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+    }
+
+    @Test
+    fun scopeIsolationPreventsDevPendingItemsFromOverlayingOrAffectingProdHomeState() = runTest(testDispatcher) {
+        val devScope = "https://dev.example|dev:alice@example.com"
+        val prodScope = "https://prod.example|firebase:alice@example.com"
+        var activeScope = devScope
+
+        val sharedIdCounter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+        fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = sharedIdCounter, addedToday = 5))
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { activeScope },
+            clock = { dayStartMs + 3_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { activeScope },
+            clock = { dayStartMs + 3_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Fail increment in DEV -> PendingRetry in DEV
+        fakeRepo.incrementError = IOException("Dev offline")
+        viewModel.incrementCounter(sharedIdCounter, 10)
+        runCurrent()
+        assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+        assertTrue(viewModel.syncStatus.value is SyncStatus.PendingRetry)
+
+        // Switch to PROD
+        activeScope = prodScope
+        coordinator.cancelRetriesExcept(prodScope)
+        fakeRepo.incrementError = null
+        viewModel.onScopeChanged(prodScope)
+        viewModel.refresh()
+        advanceTimeBy(30_000L)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // PROD shows clean server count (50), Saved status, and DEV item remains untouched in store
+        assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+        assertEquals(5, viewModel.counters.value.single().addedToday)
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+        assertEquals(1, coordinator.getPendingForScope(devScope).size)
+    }
+
+    @Test
+    fun permanentSyncErrorSurfacesMessageAndReconcilesCounterFromServer() = runTest(testDispatcher) {
+        val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+        fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeRepo.incrementError = ApiClientException(404, "NOT_FOUND", "Counter no longer exists")
+        viewModel.incrementCounter(counter, 10)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("Counter no longer exists", viewModel.errorMessage.value)
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+        assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+    }
+
+    @Test
+    fun undoAwaitsInFlightIncrementThenCallsServerUndoOrCancelsLocallyOnTransientFailure() =
+        runTest(testDispatcher) {
+            val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+            fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+
+            val store = InMemoryPendingIncrementStore()
+            val coordinator = IncrementSyncCoordinator(
+                repository = fakeRepo,
+                store = store,
+                scope = this,
+                activeScopeProvider = { "scope-1" },
+                clock = { dayStartMs + 2_000L }
+            )
+            val viewModel = HomeViewModel(
+                repository = fakeRepo,
+                periodBoundariesProvider = { testBoundaries },
+                syncCoordinator = coordinator,
+                activeScopeKeyProvider = { "scope-1" },
+                clock = { dayStartMs + 2_000L }
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Case 1: In-flight increment succeeds -> undo awaits flush then calls server /undo
+            val gate1 = CompletableDeferred<Unit>()
+            fakeRepo.incrementGate = gate1
+            viewModel.incrementCounter(counter, 10)
+            runCurrent()
+            assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+
+            viewModel.undoLastIncrement(viewModel.counters.value.single().counter)
+            runCurrent()
+            assertEquals(0, fakeRepo.undoCalls) // Still waiting for in-flight increment
+
+            gate1.complete(Unit)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(1, fakeRepo.undoCalls)
+            assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(5, viewModel.counters.value.single().addedToday)
+
+            // Case 2: In-flight increment fails transiently -> undo cancels locally without calling /undo
+            val gate2 = CompletableDeferred<Unit>()
+            fakeRepo.incrementGate = gate2
+            fakeRepo.incrementError = IOException("Connection dropped")
+            viewModel.incrementCounter(viewModel.counters.value.single().counter, 10)
+            runCurrent()
+            assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+
+            viewModel.undoLastIncrement(viewModel.counters.value.single().counter)
+            runCurrent()
+
+            gate2.complete(Unit)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(1, fakeRepo.undoCalls) // Did NOT call server /undo a second time
+            assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(5, viewModel.counters.value.single().addedToday)
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+            assertTrue(store.loadAll().isEmpty())
+        }
+
     private class FakeCloudCounterRepository : CloudCounterRepository(
         apiClient = CounterApiClient(configProvider = { ServerConfig() })
     ) {
         var summaries = mutableListOf<CloudCounterSummary>()
         var fetchError: Exception? = null
+        var incrementError: Exception? = null
+        var incrementGate: CompletableDeferred<Unit>? = null
+        var nextIncrementIsIdempotentReplay: Boolean = false
+        val incrementKeysSeen = mutableListOf<String?>()
+        val incrementTimestampsSeen = mutableListOf<Long?>()
+        var undoCalls: Int = 0
         var lastUpdatedIncrementAmount: Int? = null
         var lastUpdatedIncrementStep: Int? = null
         var lastDailyGoalPatch: PatchField<Int?> = PatchField.Unchanged
@@ -339,18 +745,44 @@ class HomeViewModelTest {
             return updated
         }
 
-        override suspend fun incrementCounter(counterId: String, amount: Int): CloudIncrementResult {
+        override suspend fun incrementCounter(
+            counterId: String,
+            amount: Int,
+            timestampMs: Long?,
+            idempotencyKey: String?
+        ): CloudIncrementResult {
+            incrementKeysSeen += idempotencyKey
+            incrementTimestampsSeen += timestampMs
+            incrementGate?.await()
+            incrementError?.let { throw it }
+
             val idx = summaries.indexOfFirst { it.counter.id == counterId }
             val existing = summaries[idx]
+            if (nextIncrementIsIdempotentReplay) {
+                nextIncrementIsIdempotentReplay = false
+                val log = existing.latestLog ?: CloudEventLog(
+                    id = "l-replay",
+                    counterId = counterId,
+                    seq = 1L,
+                    timestamp = timestampMs ?: 1_700_000_005_000L,
+                    amountChanged = amount,
+                    resultingCount = existing.counter.currentCount
+                )
+                return CloudIncrementResult(
+                    counter = existing.counter,
+                    log = log,
+                    idempotentReplay = true
+                )
+            }
             val updatedCounter = existing.counter.copy(
                 currentCount = existing.counter.currentCount + amount,
                 lastIncrementAmount = amount
             )
             val newLog = CloudEventLog(
-                id = "l-inc",
+                id = "l-inc-${incrementKeysSeen.size}",
                 counterId = counterId,
                 seq = (existing.latestLog?.seq ?: 0L) + 1L,
-                timestamp = 1_700_000_005_000L,
+                timestamp = timestampMs ?: 1_700_000_005_000L,
                 amountChanged = amount,
                 resultingCount = updatedCounter.currentCount
             )
@@ -365,7 +797,12 @@ class HomeViewModelTest {
             return CloudIncrementResult(counter = updatedCounter, log = newLog)
         }
 
+        override suspend fun deleteCounter(counterId: String) {
+            summaries.removeAll { it.counter.id == counterId }
+        }
+
         override suspend fun undoLastIncrement(counterId: String): CloudUndoResult {
+            undoCalls += 1
             val idx = summaries.indexOfFirst { it.counter.id == counterId }
             val existing = summaries[idx]
             val undone = existing.latestLog

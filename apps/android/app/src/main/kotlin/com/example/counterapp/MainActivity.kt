@@ -1,9 +1,11 @@
 package com.example.counterapp
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +35,9 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.ServerConfigStore
 import com.example.counterapp.data.SharedPrefsServerConfigStore
+import com.example.counterapp.data.sync.FilePendingIncrementStore
+import com.example.counterapp.data.sync.IncrementSyncCoordinator
+import com.example.counterapp.data.sync.resolveActiveSyncScopeKey
 import com.example.counterapp.ui.HistoryViewModel
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.components.DevModeSettingsDialog
@@ -37,7 +45,36 @@ import com.example.counterapp.ui.components.GoogleSignInGate
 import com.example.counterapp.ui.screens.HistoryScreen
 import com.example.counterapp.ui.screens.HomeScreen
 import com.example.counterapp.ui.theme.CounterAppTheme
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+
+private class AppContainer(appContext: Context) {
+    val serverConfigStore: ServerConfigStore = SharedPrefsServerConfigStore(appContext)
+    val authSessionManager: AuthSessionManager = FirebaseAuthSessionManager()
+    val apiClient = CounterApiClient(
+        configProvider = { serverConfigStore.load() },
+        idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
+    )
+    val cloudRepository = CloudCounterRepository(apiClient)
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pendingIncrementStore = FilePendingIncrementStore(
+        File(appContext.filesDir, "pending_increments.json")
+    )
+    val syncCoordinator = IncrementSyncCoordinator(
+        repository = cloudRepository,
+        store = pendingIncrementStore,
+        scope = syncScope,
+        activeScopeProvider = {
+            resolveActiveSyncScopeKey(
+                serverConfig = serverConfigStore.load(),
+                signedInUser = authSessionManager.currentUser.value
+            )
+        }
+    )
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,21 +84,29 @@ class MainActivity : ComponentActivity() {
         runCatching { applicationContext.deleteDatabase("counter_database") }
         runCatching { applicationContext.deleteSharedPreferences("counterapp_migration_prefs") }
 
-        val serverConfigStore = SharedPrefsServerConfigStore(applicationContext)
-        val authSessionManager = FirebaseAuthSessionManager()
-        val apiClient = CounterApiClient(
-            configProvider = { serverConfigStore.load() },
-            idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
-        )
-        val cloudRepository = CloudCounterRepository(apiClient)
+        val container = getOrCreateContainer(applicationContext)
 
         setContent {
             CounterAppTheme {
                 CounterAppRoot(
-                    cloudRepository = cloudRepository,
-                    serverConfigStore = serverConfigStore,
-                    authSessionManager = authSessionManager
+                    cloudRepository = container.cloudRepository,
+                    serverConfigStore = container.serverConfigStore,
+                    authSessionManager = container.authSessionManager,
+                    syncCoordinator = container.syncCoordinator
                 )
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var appContainer: AppContainer? = null
+
+        private fun getOrCreateContainer(appContext: Context): AppContainer {
+            return appContainer ?: synchronized(this) {
+                appContainer ?: AppContainer(appContext.applicationContext).also {
+                    appContainer = it
+                }
             }
         }
     }
@@ -71,9 +116,11 @@ class MainActivity : ComponentActivity() {
 fun CounterAppRoot(
     cloudRepository: CloudCounterRepository,
     serverConfigStore: ServerConfigStore,
-    authSessionManager: AuthSessionManager
+    authSessionManager: AuthSessionManager,
+    syncCoordinator: IncrementSyncCoordinator
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val signedInUser by authSessionManager.currentUser.collectAsStateWithLifecycle()
 
@@ -86,6 +133,27 @@ fun CounterAppRoot(
         serverConfigStore.save(next)
         serverConfig = next
         authErrorMessage = null
+    }
+
+    val activeScopeKey = resolveActiveSyncScopeKey(serverConfig, signedInUser)
+
+    LaunchedEffect(activeScopeKey) {
+        syncCoordinator.cancelRetriesExcept(activeScopeKey)
+        if (activeScopeKey != null) {
+            syncCoordinator.flush(activeScopeKey)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeScopeKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && activeScopeKey != null) {
+                syncCoordinator.flush(activeScopeKey)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val requiresGoogleSignIn =
@@ -118,6 +186,8 @@ fun CounterAppRoot(
     } else {
         AppNavigation(
             cloudRepository = cloudRepository,
+            syncCoordinator = syncCoordinator,
+            activeScopeKey = activeScopeKey.orEmpty(),
             serverConfig = serverConfig,
             signedInUser = signedInUser,
             onLongPressTitle = { showDevModeDialog = true },
@@ -146,6 +216,8 @@ fun CounterAppRoot(
 @Composable
 fun AppNavigation(
     cloudRepository: CloudCounterRepository,
+    syncCoordinator: IncrementSyncCoordinator,
+    activeScopeKey: String,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
     onLongPressTitle: () -> Unit = {},
@@ -154,6 +226,8 @@ fun AppNavigation(
     onSignOut: () -> Unit = {}
 ) {
     val navController = rememberNavController()
+    val activeScopeRef = remember { mutableStateOf(activeScopeKey) }
+    activeScopeRef.value = activeScopeKey
 
     NavHost(navController = navController, startDestination = "home") {
         composable("home") {
@@ -161,12 +235,17 @@ fun AppNavigation(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HomeViewModel(cloudRepository) as T
+                        return HomeViewModel(
+                            repository = cloudRepository,
+                            syncCoordinator = syncCoordinator,
+                            activeScopeKeyProvider = { activeScopeRef.value }
+                        ) as T
                     }
                 }
             )
             var hasObservedInitialConfig by remember { mutableStateOf(false) }
-            LaunchedEffect(serverConfig, signedInUser?.uid) {
+            LaunchedEffect(activeScopeKey) {
+                viewModel.onScopeChanged(activeScopeKey)
                 if (hasObservedInitialConfig) {
                     viewModel.refresh()
                 } else {
@@ -193,7 +272,16 @@ fun AppNavigation(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HistoryViewModel(cloudRepository, counterId) as T
+                        return HistoryViewModel(
+                            repository = cloudRepository,
+                            counterId = counterId,
+                            beforeLoadFlush = {
+                                val scopeKey = activeScopeRef.value
+                                if (scopeKey.isNotEmpty()) {
+                                    syncCoordinator.flushAndAwait(scopeKey)
+                                }
+                            }
+                        ) as T
                     }
                 }
             )
