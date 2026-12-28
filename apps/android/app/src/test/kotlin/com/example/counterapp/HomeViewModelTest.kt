@@ -8,10 +8,16 @@ import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.data.CloudIncrementResult
 import com.example.counterapp.data.CloudUndoResult
 import com.example.counterapp.data.CounterApiClient
+import com.example.counterapp.data.PatchField
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.ui.HomeViewModel
+import com.example.counterapp.ui.PeriodBoundaries
 import com.example.counterapp.ui.adjustIncrementByStep
+import com.example.counterapp.ui.computeGoalProgressPercent
+import com.example.counterapp.ui.computePeriodBoundaries
 import com.example.counterapp.ui.parsePositiveStep
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -30,6 +36,12 @@ import org.junit.Test
 class HomeViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
     private val dayStartMs = 1_700_000_000_000L
+    private val testBoundaries = PeriodBoundaries(
+        dayStartMs = dayStartMs,
+        weekStartMs = dayStartMs - 6 * 86_400_000L,
+        monthStartMs = dayStartMs - 10 * 86_400_000L,
+        yearStartMs = dayStartMs - 100 * 86_400_000L
+    )
 
     private lateinit var fakeRepo: FakeCloudCounterRepository
 
@@ -45,12 +57,14 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun loadsCountersOnInitAndUpdatesImmediatelyOnIncrementAndUndo() = runTest(testDispatcher) {
+    fun loadsCountersOnInitAndUpdatesAllPeriodTotalsOnIncrementAndUndo() = runTest(testDispatcher) {
         val initialCounter = CloudCounter(
             id = "c-1",
             name = "Pushups",
-            currentCount = 5,
-            lastIncrementAmount = 10
+            currentCount = 50,
+            lastIncrementAmount = 10,
+            dailyGoal = 20,
+            weeklyGoal = 100
         )
         val initialLog = CloudEventLog(
             id = "l-1",
@@ -58,37 +72,53 @@ class HomeViewModelTest {
             seq = 1,
             timestamp = dayStartMs + 1000L,
             amountChanged = 3,
-            resultingCount = 5
+            resultingCount = 50
         )
         fakeRepo.summaries = mutableListOf(
-            CloudCounterSummary(counter = initialCounter, addedToday = 3, latestLog = initialLog)
+            CloudCounterSummary(
+                counter = initialCounter,
+                addedToday = 3,
+                addedThisWeek = 15,
+                addedThisMonth = 30,
+                addedThisYear = 50,
+                latestLog = initialLog
+            )
         )
 
-        val viewModel = HomeViewModel(fakeRepo, dayStartMsProvider = { dayStartMs })
+        val viewModel = HomeViewModel(fakeRepo, periodBoundariesProvider = { testBoundaries })
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertFalse(viewModel.isLoading.value)
         assertNull(viewModel.errorMessage.value)
         assertEquals(1, viewModel.counters.value.size)
         assertEquals("Pushups", viewModel.counters.value[0].counter.name)
-        assertEquals(5, viewModel.counters.value[0].counter.currentCount)
+        assertEquals(50, viewModel.counters.value[0].counter.currentCount)
         assertEquals(3, viewModel.counters.value[0].addedToday)
+        assertEquals(15, viewModel.counters.value[0].addedThisWeek)
+        assertEquals(30, viewModel.counters.value[0].addedThisMonth)
+        assertEquals(50, viewModel.counters.value[0].addedThisYear)
         assertEquals("l-1", viewModel.counters.value[0].latestLog?.id)
 
-        // Increment
+        // Increment optimistically updates all 4 period totals
         viewModel.incrementCounter(initialCounter, 10)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(15, viewModel.counters.value[0].counter.currentCount)
+        assertEquals(60, viewModel.counters.value[0].counter.currentCount)
         assertEquals(13, viewModel.counters.value[0].addedToday)
+        assertEquals(25, viewModel.counters.value[0].addedThisWeek)
+        assertEquals(40, viewModel.counters.value[0].addedThisMonth)
+        assertEquals(60, viewModel.counters.value[0].addedThisYear)
         assertEquals(10, viewModel.counters.value[0].latestLog?.amountChanged)
 
-        // Undo
+        // Undo reloads accurate server period totals
         viewModel.undoLastIncrement(viewModel.counters.value[0].counter)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(5, viewModel.counters.value[0].counter.currentCount)
+        assertEquals(50, viewModel.counters.value[0].counter.currentCount)
         assertEquals(3, viewModel.counters.value[0].addedToday)
+        assertEquals(15, viewModel.counters.value[0].addedThisWeek)
+        assertEquals(30, viewModel.counters.value[0].addedThisMonth)
+        assertEquals(50, viewModel.counters.value[0].addedThisYear)
     }
 
     @Test
@@ -99,7 +129,7 @@ class HomeViewModelTest {
             message = "Account is not allowlisted"
         )
 
-        val viewModel = HomeViewModel(fakeRepo, dayStartMsProvider = { dayStartMs })
+        val viewModel = HomeViewModel(fakeRepo, periodBoundariesProvider = { testBoundaries })
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals("Account is not allowlisted", viewModel.errorMessage.value)
@@ -135,6 +165,30 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun computeGoalProgressPercentCalculatesRoundingClampingAndOver100() {
+        assertEquals(0, computeGoalProgressPercent(added = 0, goal = 50))
+        assertEquals(0, computeGoalProgressPercent(added = -10, goal = 50))
+        assertEquals(0, computeGoalProgressPercent(added = 25, goal = 0))
+        assertEquals(50, computeGoalProgressPercent(added = 25, goal = 50))
+        assertEquals(67, computeGoalProgressPercent(added = 2, goal = 3))
+        assertEquals(100, computeGoalProgressPercent(added = 50, goal = 50))
+        assertEquals(120, computeGoalProgressPercent(added = 60, goal = 50))
+    }
+
+    @Test
+    fun computePeriodBoundariesHandlesLocalZoneAndEarlyJanuaryOverlap() {
+        val zone = ZoneId.of("America/New_York")
+        val earlyJan = LocalDate.of(2026, 1, 3)
+        val b = computePeriodBoundaries(zoneId = zone, today = earlyJan)
+
+        assertEquals(LocalDate.of(2026, 1, 3).atStartOfDay(zone).toInstant().toEpochMilli(), b.dayStartMs)
+        assertEquals(LocalDate.of(2025, 12, 28).atStartOfDay(zone).toInstant().toEpochMilli(), b.weekStartMs)
+        assertEquals(LocalDate.of(2026, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli(), b.monthStartMs)
+        assertEquals(LocalDate.of(2026, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli(), b.yearStartMs)
+        assertTrue(b.weekStartMs < b.yearStartMs)
+    }
+
+    @Test
     fun adjustIncrementByStepAddsSubtractsAndClampsToAtLeastOne() {
         assertEquals(30, adjustIncrementByStep(currentAmount = 25, step = 5, deltaSign = +1))
         assertEquals(20, adjustIncrementByStep(currentAmount = 25, step = 5, deltaSign = -1))
@@ -145,11 +199,19 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun addCounterAndUpdateCounterPersistIncrementStep() = runTest(testDispatcher) {
-        val viewModel = HomeViewModel(fakeRepo, dayStartMsProvider = { dayStartMs })
+    fun addCounterAndUpdateCounterPersistGoalsAndRespectUpdateGoalsFlag() = runTest(testDispatcher) {
+        val viewModel = HomeViewModel(fakeRepo, periodBoundariesProvider = { testBoundaries })
         testDispatcher.scheduler.advanceUntilIdle()
 
-        viewModel.addCounter(name = "Pullups", amount = 25, incrementStep = 5)
+        viewModel.addCounter(
+            name = "Pullups",
+            amount = 25,
+            incrementStep = 5,
+            dailyGoal = 50,
+            weeklyGoal = 300,
+            monthlyGoal = 1200,
+            yearlyGoal = 10000
+        )
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(1, viewModel.counters.value.size)
@@ -157,16 +219,43 @@ class HomeViewModelTest {
         assertEquals("Pullups", created.name)
         assertEquals(25, created.lastIncrementAmount)
         assertEquals(5, created.incrementStep)
+        assertEquals(50, created.dailyGoal)
+        assertEquals(300, created.weeklyGoal)
+        assertEquals(1200, created.monthlyGoal)
+        assertEquals(10000, created.yearlyGoal)
 
+        // Updating step/amount/expanded without updateGoals=true sends PatchField.Unchanged for goals
         val nextAmount = adjustIncrementByStep(created.lastIncrementAmount, created.incrementStep, +1)
-        viewModel.updateCounter(created.copy(lastIncrementAmount = nextAmount, incrementStep = 10))
+        viewModel.updateCounter(created.copy(lastIncrementAmount = nextAmount, incrementStep = 10, isExpanded = false))
         testDispatcher.scheduler.advanceUntilIdle()
 
-        val updated = viewModel.counters.value[0].counter
-        assertEquals(30, updated.lastIncrementAmount)
-        assertEquals(10, updated.incrementStep)
+        val afterToggle = viewModel.counters.value[0].counter
+        assertEquals(30, afterToggle.lastIncrementAmount)
+        assertEquals(10, afterToggle.incrementStep)
         assertEquals(30, fakeRepo.lastUpdatedIncrementAmount)
         assertEquals(10, fakeRepo.lastUpdatedIncrementStep)
+        assertEquals(PatchField.Unchanged, fakeRepo.lastDailyGoalPatch)
+        assertEquals(PatchField.Unchanged, fakeRepo.lastWeeklyGoalPatch)
+        assertEquals(PatchField.Unchanged, fakeRepo.lastMonthlyGoalPatch)
+        assertEquals(PatchField.Unchanged, fakeRepo.lastYearlyGoalPatch)
+        assertEquals(50, afterToggle.dailyGoal)
+
+        // Saving from edit dialog with updateGoals=true sends PatchField.Set (including explicit null to clear)
+        viewModel.updateCounter(
+            afterToggle.copy(dailyGoal = 60, weeklyGoal = null, monthlyGoal = 1500, yearlyGoal = null),
+            updateGoals = true
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val afterGoalEdit = viewModel.counters.value[0].counter
+        assertEquals(PatchField.Set(60), fakeRepo.lastDailyGoalPatch)
+        assertEquals(PatchField.Set(null), fakeRepo.lastWeeklyGoalPatch)
+        assertEquals(PatchField.Set(1500), fakeRepo.lastMonthlyGoalPatch)
+        assertEquals(PatchField.Set(null), fakeRepo.lastYearlyGoalPatch)
+        assertEquals(60, afterGoalEdit.dailyGoal)
+        assertNull(afterGoalEdit.weeklyGoal)
+        assertEquals(1500, afterGoalEdit.monthlyGoal)
+        assertNull(afterGoalEdit.yearlyGoal)
     }
 
     private class FakeCloudCounterRepository : CloudCounterRepository(
@@ -176,8 +265,17 @@ class HomeViewModelTest {
         var fetchError: Exception? = null
         var lastUpdatedIncrementAmount: Int? = null
         var lastUpdatedIncrementStep: Int? = null
+        var lastDailyGoalPatch: PatchField<Int?> = PatchField.Unchanged
+        var lastWeeklyGoalPatch: PatchField<Int?> = PatchField.Unchanged
+        var lastMonthlyGoalPatch: PatchField<Int?> = PatchField.Unchanged
+        var lastYearlyGoalPatch: PatchField<Int?> = PatchField.Unchanged
 
-        override suspend fun fetchCounters(dayStartMs: Long): List<CloudCounterSummary> {
+        override suspend fun fetchCounters(
+            dayStartMs: Long,
+            weekStartMs: Long?,
+            monthStartMs: Long?,
+            yearStartMs: Long?
+        ): List<CloudCounterSummary> {
             fetchError?.let { throw it }
             return summaries.toList()
         }
@@ -185,14 +283,22 @@ class HomeViewModelTest {
         override suspend fun addCounter(
             name: String,
             initialIncrement: Int,
-            incrementStep: Int
+            incrementStep: Int,
+            dailyGoal: Int?,
+            weeklyGoal: Int?,
+            monthlyGoal: Int?,
+            yearlyGoal: Int?
         ): CloudCounter {
             val created = CloudCounter(
                 id = "c-${summaries.size + 1}",
                 name = name,
                 currentCount = 0,
                 lastIncrementAmount = initialIncrement,
-                incrementStep = incrementStep
+                incrementStep = incrementStep,
+                dailyGoal = dailyGoal,
+                weeklyGoal = weeklyGoal,
+                monthlyGoal = monthlyGoal,
+                yearlyGoal = yearlyGoal
             )
             summaries.add(CloudCounterSummary(counter = created, addedToday = 0, latestLog = null))
             return created
@@ -204,10 +310,18 @@ class HomeViewModelTest {
             lastIncrementAmount: Int?,
             incrementStep: Int?,
             isExpanded: Boolean?,
-            sortOrder: Int?
+            sortOrder: Int?,
+            dailyGoal: PatchField<Int?>,
+            weeklyGoal: PatchField<Int?>,
+            monthlyGoal: PatchField<Int?>,
+            yearlyGoal: PatchField<Int?>
         ): CloudCounter {
             lastUpdatedIncrementAmount = lastIncrementAmount
             lastUpdatedIncrementStep = incrementStep
+            lastDailyGoalPatch = dailyGoal
+            lastWeeklyGoalPatch = weeklyGoal
+            lastMonthlyGoalPatch = monthlyGoal
+            lastYearlyGoalPatch = yearlyGoal
             val idx = summaries.indexOfFirst { it.counter.id == counterId }
             val existing = summaries[idx]
             val updated = existing.counter.copy(
@@ -215,7 +329,11 @@ class HomeViewModelTest {
                 lastIncrementAmount = lastIncrementAmount ?: existing.counter.lastIncrementAmount,
                 incrementStep = incrementStep ?: existing.counter.incrementStep,
                 isExpanded = isExpanded ?: existing.counter.isExpanded,
-                sortOrder = sortOrder ?: existing.counter.sortOrder
+                sortOrder = sortOrder ?: existing.counter.sortOrder,
+                dailyGoal = if (dailyGoal is PatchField.Set) dailyGoal.value else existing.counter.dailyGoal,
+                weeklyGoal = if (weeklyGoal is PatchField.Set) weeklyGoal.value else existing.counter.weeklyGoal,
+                monthlyGoal = if (monthlyGoal is PatchField.Set) monthlyGoal.value else existing.counter.monthlyGoal,
+                yearlyGoal = if (yearlyGoal is PatchField.Set) yearlyGoal.value else existing.counter.yearlyGoal
             )
             summaries[idx] = existing.copy(counter = updated)
             return updated
@@ -239,6 +357,9 @@ class HomeViewModelTest {
             summaries[idx] = existing.copy(
                 counter = updatedCounter,
                 addedToday = existing.addedToday + amount,
+                addedThisWeek = existing.addedThisWeek + amount,
+                addedThisMonth = existing.addedThisMonth + amount,
+                addedThisYear = existing.addedThisYear + amount,
                 latestLog = newLog
             )
             return CloudIncrementResult(counter = updatedCounter, log = newLog)
@@ -255,6 +376,9 @@ class HomeViewModelTest {
             summaries[idx] = existing.copy(
                 counter = updatedCounter,
                 addedToday = (existing.addedToday - delta).coerceAtLeast(0),
+                addedThisWeek = (existing.addedThisWeek - delta).coerceAtLeast(0),
+                addedThisMonth = (existing.addedThisMonth - delta).coerceAtLeast(0),
+                addedThisYear = (existing.addedThisYear - delta).coerceAtLeast(0),
                 latestLog = null
             )
             return CloudUndoResult(counter = updatedCounter, undoneLog = undone)

@@ -3,6 +3,7 @@ package com.example.counterapp
 import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.CloudCounterRepository
 import com.example.counterapp.data.CounterApiClient
+import com.example.counterapp.data.PatchField
 import com.example.counterapp.data.ServerConfig
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -15,7 +16,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -129,6 +132,94 @@ class CloudCounterRepositoryTest {
         assertEquals(7, updated.incrementStep)
         assertTrue(capturedPatchBody.contains("\"lastIncrementAmount\":30"))
         assertTrue(capturedPatchBody.contains("\"incrementStep\":7"))
+    }
+
+    @Test
+    fun fetchAddAndUpdateCounterThreadGoalsAndPeriodBoundaries() = runTest(testDispatcher) {
+        var capturedCreateBody = ""
+        val capturedPatchBodies = mutableListOf<String>()
+        var capturedQuery = ""
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyBuf = Buffer()
+                req.body?.writeTo(bodyBuf)
+                val bodyStr = bodyBuf.readUtf8()
+                when {
+                    req.method == "GET" && path == "/api/v1/counters" -> {
+                        capturedQuery = req.url.query.orEmpty()
+                        jsonResponse(chain, 200, """{"counters":[$SAMPLE_GOALS_SUMMARY_JSON]}""")
+                    }
+                    req.method == "POST" && path == "/api/v1/counters" -> {
+                        capturedCreateBody = bodyStr
+                        jsonResponse(chain, 201, SAMPLE_GOALS_COUNTER_JSON)
+                    }
+                    req.method == "PATCH" && path == "/api/v1/counters/$COUNTER_ID" -> {
+                        capturedPatchBodies += bodyStr
+                        jsonResponse(
+                            chain,
+                            200,
+                            SAMPLE_GOALS_COUNTER_JSON.replace("\"weeklyGoal\": 300", "\"weeklyGoal\": null")
+                        )
+                    }
+                    else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                }
+            }
+            .build()
+
+        val client = CounterApiClient(
+            configProvider = { ServerConfig(baseUrl = ServerConfig.DEFAULT_LOCAL_URL, authMode = AndroidAuthMode.DEV) },
+            http = mockHttp,
+            ioDispatcher = testDispatcher
+        )
+        val repository = CloudCounterRepository(apiClient = client)
+
+        val summaries = repository.fetchCounters(
+            dayStartMs = 1000L,
+            weekStartMs = 900L,
+            monthStartMs = 800L,
+            yearStartMs = 700L
+        )
+        assertEquals("dayStartMs=1000&weekStartMs=900&monthStartMs=800&yearStartMs=700", capturedQuery)
+        assertEquals(1, summaries.size)
+        assertEquals(50, summaries[0].counter.dailyGoal)
+        assertEquals(300, summaries[0].counter.weeklyGoal)
+        assertNull(summaries[0].counter.monthlyGoal)
+        assertEquals(10000, summaries[0].counter.yearlyGoal)
+        assertEquals(10, summaries[0].addedToday)
+        assertEquals(45, summaries[0].addedThisWeek)
+        assertEquals(120, summaries[0].addedThisMonth)
+        assertEquals(950, summaries[0].addedThisYear)
+
+        val created = repository.addCounter(
+            name = "Pushups",
+            initialIncrement = 10,
+            incrementStep = 5,
+            dailyGoal = 50,
+            weeklyGoal = 300,
+            monthlyGoal = null,
+            yearlyGoal = 10000
+        )
+        assertEquals(50, created.dailyGoal)
+        assertTrue(capturedCreateBody.contains("\"dailyGoal\":50"))
+        assertTrue(capturedCreateBody.contains("\"weeklyGoal\":300"))
+        assertFalse(capturedCreateBody.contains("monthlyGoal"))
+        assertTrue(capturedCreateBody.contains("\"yearlyGoal\":10000"))
+
+        val updated = repository.updateCounter(
+            counterId = COUNTER_ID,
+            dailyGoal = PatchField.Set(60),
+            weeklyGoal = PatchField.Set(null),
+            monthlyGoal = PatchField.Unchanged,
+            yearlyGoal = PatchField.Unchanged
+        )
+        assertNull(updated.weeklyGoal)
+        assertTrue(capturedPatchBodies[0].contains("\"dailyGoal\":60"))
+        assertTrue(capturedPatchBodies[0].contains("\"weeklyGoal\":null"))
+        assertFalse(capturedPatchBodies[0].contains("monthlyGoal"))
+        assertFalse(capturedPatchBodies[0].contains("yearlyGoal"))
     }
 
     @Test
@@ -246,6 +337,49 @@ class CloudCounterRepositoryTest {
               "createdAt": "2026-01-01T00:00:00.000Z",
               "updatedAt": "2026-01-01T00:00:00.000Z",
               "addedToday": 10,
+              "latestLog": $SAMPLE_LOG_JSON
+            }
+        """.trimIndent()
+
+        private val SAMPLE_GOALS_COUNTER_JSON = """
+            {
+              "id": "$COUNTER_ID",
+              "userId": "u1111111-1111-4111-8111-111111111111",
+              "name": "Pushups",
+              "currentCount": 25,
+              "lastIncrementAmount": 10,
+              "incrementStep": 5,
+              "dailyGoal": 50,
+              "weeklyGoal": 300,
+              "monthlyGoal": null,
+              "yearlyGoal": 10000,
+              "isExpanded": true,
+              "sortOrder": 0,
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "updatedAt": "2026-01-01T00:00:00.000Z"
+            }
+        """.trimIndent()
+
+        private val SAMPLE_GOALS_SUMMARY_JSON = """
+            {
+              "id": "$COUNTER_ID",
+              "userId": "u1111111-1111-4111-8111-111111111111",
+              "name": "Pushups",
+              "currentCount": 25,
+              "lastIncrementAmount": 10,
+              "incrementStep": 5,
+              "dailyGoal": 50,
+              "weeklyGoal": 300,
+              "monthlyGoal": null,
+              "yearlyGoal": 10000,
+              "isExpanded": true,
+              "sortOrder": 0,
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "updatedAt": "2026-01-01T00:00:00.000Z",
+              "addedToday": 10,
+              "addedThisWeek": 45,
+              "addedThisMonth": 120,
+              "addedThisYear": 950,
               "latestLog": $SAMPLE_LOG_JSON
             }
         """.trimIndent()

@@ -630,5 +630,192 @@ describe('Count It! API Integration Suite (PGlite)', () => {
         headers: { 'x-dev-user-email': ADMIN_EMAIL }
       });
     });
+
+    it('supports creating, partially updating, explicitly clearing, and validating counter goals', async () => {
+      // Reject <= 0 goals on create with HTTP 400 VALIDATION_ERROR
+      for (const badPayload of [
+        { name: 'Bad Daily 0', dailyGoal: 0 },
+        { name: 'Bad Weekly Neg', weeklyGoal: -5 },
+        { name: 'Bad Monthly 0', monthlyGoal: 0 },
+        { name: 'Bad Yearly Neg', yearlyGoal: -100 }
+      ]) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/v1/counters',
+          headers: { 'x-dev-user-email': ADMIN_EMAIL },
+          payload: badPayload
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      }
+
+      // Create counter with goals
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/counters',
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: {
+          name: 'Reading Pages',
+          lastIncrementAmount: 10,
+          dailyGoal: 30,
+          weeklyGoal: 200,
+          monthlyGoal: 800,
+          yearlyGoal: 9000
+        }
+      });
+      expect(created.statusCode).toBe(201);
+      const counterId = created.json().id as string;
+      expect(created.json().dailyGoal).toBe(30);
+      expect(created.json().weeklyGoal).toBe(200);
+      expect(created.json().monthlyGoal).toBe(800);
+      expect(created.json().yearlyGoal).toBe(9000);
+
+      // Updating an unrelated field (isExpanded) preserves all 4 goals
+      const toggleExpand = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { isExpanded: false }
+      });
+      expect(toggleExpand.statusCode).toBe(200);
+      expect(toggleExpand.json().dailyGoal).toBe(30);
+      expect(toggleExpand.json().weeklyGoal).toBe(200);
+      expect(toggleExpand.json().monthlyGoal).toBe(800);
+      expect(toggleExpand.json().yearlyGoal).toBe(9000);
+
+      // Update one goal without clobbering others, and explicitly clear another with null
+      const patchGoals = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: {
+          dailyGoal: 40,
+          weeklyGoal: null
+        }
+      });
+      expect(patchGoals.statusCode).toBe(200);
+      expect(patchGoals.json().dailyGoal).toBe(40);
+      expect(patchGoals.json().weeklyGoal).toBeNull();
+      expect(patchGoals.json().monthlyGoal).toBe(800);
+      expect(patchGoals.json().yearlyGoal).toBe(9000);
+
+      // Reject <= 0 goals on PATCH with HTTP 400 VALIDATION_ERROR
+      for (const badPatch of [{ dailyGoal: 0 }, { monthlyGoal: -1 }, { yearlyGoal: 0 }]) {
+        const res = await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/counters/${counterId}`,
+          headers: { 'x-dev-user-email': ADMIN_EMAIL },
+          payload: badPatch
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error.code).toBe('VALIDATION_ERROR');
+      }
+
+      // Goals persist across increment and undo
+      const inc = await app.inject({
+        method: 'POST',
+        url: `/api/v1/counters/${counterId}/increment`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { amount: 15 }
+      });
+      expect(inc.statusCode).toBe(200);
+      expect(inc.json().counter.dailyGoal).toBe(40);
+      expect(inc.json().counter.weeklyGoal).toBeNull();
+      expect(inc.json().counter.monthlyGoal).toBe(800);
+      expect(inc.json().counter.yearlyGoal).toBe(9000);
+
+      const undo = await app.inject({
+        method: 'POST',
+        url: `/api/v1/counters/${counterId}/undo`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+      expect(undo.statusCode).toBe(200);
+      expect(undo.json().counter.dailyGoal).toBe(40);
+      expect(undo.json().counter.weeklyGoal).toBeNull();
+      expect(undo.json().counter.monthlyGoal).toBe(800);
+      expect(undo.json().counter.yearlyGoal).toBe(9000);
+
+      await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+    });
+
+    it('computes addedToday, addedThisWeek, addedThisMonth, and addedThisYear accurately including early-January weekStartMs < yearStartMs', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/counters',
+        headers: { 'x-dev-user-email': ADMIN_EMAIL },
+        payload: { name: 'Early Jan Goals', dailyGoal: 20, weeklyGoal: 100, monthlyGoal: 200, yearlyGoal: 1000 }
+      });
+      expect(created.statusCode).toBe(201);
+      const counterId = created.json().id as string;
+
+      // Simulate Jan 3, 2026 in UTC-5 (America/New_York = UTC - 5h -> local midnight = 05:00Z)
+      const dayStartMs = Date.UTC(2026, 0, 3, 5, 0, 0); // Jan 3 00:00 EST
+      const weekStartMs = Date.UTC(2025, 11, 28, 5, 0, 0); // Dec 28, 2025 00:00 EST (7-day rolling window, BEFORE yearStartMs!)
+      const monthStartMs = Date.UTC(2026, 0, 1, 5, 0, 0); // Jan 1, 2026 00:00 EST
+      const yearStartMs = Date.UTC(2026, 0, 1, 5, 0, 0); // Jan 1, 2026 00:00 EST
+
+      expect(weekStartMs).toBeLessThan(yearStartMs);
+
+      const events = [
+        // Dec 27, 2025 23:00 EST -> outside all 4 periods
+        { amount: 50, timestampMs: Date.UTC(2025, 11, 28, 4, 0, 0) },
+        // Dec 29, 2025 12:00 EST -> inside week only (NOT month, NOT year, NOT today)
+        { amount: 11, timestampMs: Date.UTC(2025, 11, 29, 17, 0, 0) },
+        // Jan 1, 2026 00:30 EST -> inside week, month, year (NOT today)
+        { amount: 22, timestampMs: Date.UTC(2026, 0, 1, 5, 30, 0) },
+        // Jan 3, 2026 00:00 EST -> exactly at dayStartMs (inside all 4 periods)
+        { amount: 7, timestampMs: dayStartMs },
+        // Jan 3, 2026 10:00 EST -> inside all 4 periods
+        { amount: 13, timestampMs: Date.UTC(2026, 0, 3, 15, 0, 0) }
+      ];
+
+      for (const ev of events) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/counters/${counterId}/increment`,
+          headers: { 'x-dev-user-email': ADMIN_EMAIL },
+          payload: ev
+        });
+        expect(res.statusCode).toBe(200);
+      }
+
+      const qs = `dayStartMs=${dayStartMs}&weekStartMs=${weekStartMs}&monthStartMs=${monthStartMs}&yearStartMs=${yearStartMs}`;
+
+      // Verify list endpoint
+      const listRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/counters?${qs}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+      expect(listRes.statusCode).toBe(200);
+      const fromList = listRes.json().counters.find((c: { id: string }) => c.id === counterId);
+      expect(fromList.currentCount).toBe(103);
+      expect(fromList.addedToday).toBe(20); // 7 + 13
+      expect(fromList.addedThisWeek).toBe(53); // 11 + 22 + 7 + 13
+      expect(fromList.addedThisMonth).toBe(42); // 22 + 7 + 13
+      expect(fromList.addedThisYear).toBe(42); // 22 + 7 + 13
+
+      // Verify single-counter endpoint matches identically
+      const singleRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/counters/${counterId}?${qs}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+      expect(singleRes.statusCode).toBe(200);
+      expect(singleRes.json().addedToday).toBe(20);
+      expect(singleRes.json().addedThisWeek).toBe(53);
+      expect(singleRes.json().addedThisMonth).toBe(42);
+      expect(singleRes.json().addedThisYear).toBe(42);
+
+      await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/counters/${counterId}`,
+        headers: { 'x-dev-user-email': ADMIN_EMAIL }
+      });
+    });
   });
 });

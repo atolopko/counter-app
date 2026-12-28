@@ -6,20 +6,48 @@ import com.example.counterapp.data.ApiClientException
 import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudCounterRepository
 import com.example.counterapp.data.CloudEventLog
-import java.util.Calendar
+import com.example.counterapp.data.PatchField
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class PeriodBoundaries(
+    val dayStartMs: Long,
+    val weekStartMs: Long,
+    val monthStartMs: Long,
+    val yearStartMs: Long
+)
+
 data class CounterUiModel(
     val counter: CloudCounter,
     val addedToday: Int,
+    val addedThisWeek: Int = 0,
+    val addedThisMonth: Int = 0,
+    val addedThisYear: Int = 0,
     val latestLog: CloudEventLog? = null
 )
 
 fun parsePositiveStep(text: String): Int? =
     text.trim().toIntOrNull()?.takeIf { it > 0 }
+
+fun computeGoalProgressPercent(added: Int, goal: Int): Int {
+    if (goal <= 0) return 0
+    return ((added.coerceAtLeast(0).toDouble() / goal.toDouble()) * 100.0).roundToInt()
+}
+
+fun computePeriodBoundaries(
+    zoneId: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zoneId)
+): PeriodBoundaries = PeriodBoundaries(
+    dayStartMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli(),
+    weekStartMs = today.minusDays(6).atStartOfDay(zoneId).toInstant().toEpochMilli(),
+    monthStartMs = today.withDayOfMonth(1).atStartOfDay(zoneId).toInstant().toEpochMilli(),
+    yearStartMs = today.withDayOfYear(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+)
 
 fun adjustIncrementByStep(currentAmount: Int, step: Int, deltaSign: Int): Int {
     val safeStep = step.coerceAtLeast(1).toLong()
@@ -30,7 +58,7 @@ fun adjustIncrementByStep(currentAmount: Int, step: Int, deltaSign: Int): Int {
 
 class HomeViewModel(
     private val repository: CloudCounterRepository,
-    private val dayStartMsProvider: () -> Long = { defaultMidnightTodayMs() }
+    private val periodBoundariesProvider: () -> PeriodBoundaries = { defaultPeriodBoundaries() }
 ) : ViewModel() {
 
     private val _counters = MutableStateFlow<List<CounterUiModel>>(emptyList())
@@ -58,11 +86,20 @@ class HomeViewModel(
         }
         _errorMessage.value = null
         try {
-            val summaries = repository.fetchCounters(dayStartMsProvider())
+            val boundaries = periodBoundariesProvider()
+            val summaries = repository.fetchCounters(
+                dayStartMs = boundaries.dayStartMs,
+                weekStartMs = boundaries.weekStartMs,
+                monthStartMs = boundaries.monthStartMs,
+                yearStartMs = boundaries.yearStartMs
+            )
             _counters.value = summaries.map { summary ->
                 CounterUiModel(
                     counter = summary.counter,
                     addedToday = summary.addedToday,
+                    addedThisWeek = summary.addedThisWeek,
+                    addedThisMonth = summary.addedThisMonth,
+                    addedThisYear = summary.addedThisYear,
                     latestLog = summary.latestLog
                 )
             }
@@ -79,7 +116,15 @@ class HomeViewModel(
         _errorMessage.value = null
     }
 
-    fun addCounter(name: String, amount: Int, incrementStep: Int = 1) {
+    fun addCounter(
+        name: String,
+        amount: Int,
+        incrementStep: Int = 1,
+        dailyGoal: Int? = null,
+        weeklyGoal: Int? = null,
+        monthlyGoal: Int? = null,
+        yearlyGoal: Int? = null
+    ) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) return
         viewModelScope.launch {
@@ -88,11 +133,18 @@ class HomeViewModel(
                 val created = repository.addCounter(
                     name = trimmedName,
                     initialIncrement = amount.coerceAtLeast(1),
-                    incrementStep = incrementStep.coerceAtLeast(1)
+                    incrementStep = incrementStep.coerceAtLeast(1),
+                    dailyGoal = dailyGoal?.takeIf { it > 0 },
+                    weeklyGoal = weeklyGoal?.takeIf { it > 0 },
+                    monthlyGoal = monthlyGoal?.takeIf { it > 0 },
+                    yearlyGoal = yearlyGoal?.takeIf { it > 0 }
                 )
                 _counters.value = _counters.value + CounterUiModel(
                     counter = created,
                     addedToday = 0,
+                    addedThisWeek = 0,
+                    addedThisMonth = 0,
+                    addedThisYear = 0,
                     latestLog = null
                 )
             } catch (e: Exception) {
@@ -106,17 +158,17 @@ class HomeViewModel(
             _errorMessage.value = null
             try {
                 val result = repository.incrementCounter(counter.id, amount)
-                val dayStartMs = dayStartMsProvider()
+                val boundaries = periodBoundariesProvider()
                 _counters.value = _counters.value.map { item ->
                     if (item.counter.id == counter.id) {
-                        val todayDelta = if (!result.idempotentReplay && result.log.timestamp >= dayStartMs) {
-                            result.log.amountChanged
-                        } else {
-                            0
-                        }
+                        val ts = result.log.timestamp
+                        val delta = if (result.idempotentReplay) 0 else result.log.amountChanged
                         item.copy(
                             counter = result.counter,
-                            addedToday = item.addedToday + todayDelta,
+                            addedToday = item.addedToday + if (ts >= boundaries.dayStartMs) delta else 0,
+                            addedThisWeek = item.addedThisWeek + if (ts >= boundaries.weekStartMs) delta else 0,
+                            addedThisMonth = item.addedThisMonth + if (ts >= boundaries.monthStartMs) delta else 0,
+                            addedThisYear = item.addedThisYear + if (ts >= boundaries.yearStartMs) delta else 0,
                             latestLog = result.log
                         )
                     } else {
@@ -129,10 +181,14 @@ class HomeViewModel(
         }
     }
 
-    fun updateCounter(counter: CloudCounter) {
+    fun updateCounter(counter: CloudCounter, updateGoals: Boolean = false) {
         val normalized = counter.copy(
             lastIncrementAmount = counter.lastIncrementAmount.coerceAtLeast(1),
-            incrementStep = counter.incrementStep.coerceAtLeast(1)
+            incrementStep = counter.incrementStep.coerceAtLeast(1),
+            dailyGoal = counter.dailyGoal?.takeIf { it > 0 },
+            weeklyGoal = counter.weeklyGoal?.takeIf { it > 0 },
+            monthlyGoal = counter.monthlyGoal?.takeIf { it > 0 },
+            yearlyGoal = counter.yearlyGoal?.takeIf { it > 0 }
         )
         val previous = _counters.value
         _counters.value = previous.map { item ->
@@ -147,7 +203,11 @@ class HomeViewModel(
                     lastIncrementAmount = normalized.lastIncrementAmount,
                     incrementStep = normalized.incrementStep,
                     isExpanded = normalized.isExpanded,
-                    sortOrder = normalized.sortOrder
+                    sortOrder = normalized.sortOrder,
+                    dailyGoal = if (updateGoals) PatchField.Set(normalized.dailyGoal) else PatchField.Unchanged,
+                    weeklyGoal = if (updateGoals) PatchField.Set(normalized.weeklyGoal) else PatchField.Unchanged,
+                    monthlyGoal = if (updateGoals) PatchField.Set(normalized.monthlyGoal) else PatchField.Unchanged,
+                    yearlyGoal = if (updateGoals) PatchField.Set(normalized.yearlyGoal) else PatchField.Unchanged
                 )
                 _counters.value = _counters.value.map { item ->
                     if (item.counter.id == normalized.id) item.copy(counter = updated) else item
@@ -198,13 +258,9 @@ class HomeViewModel(
     }
 
     companion object {
-        fun defaultMidnightTodayMs(): Long {
-            val calendar = Calendar.getInstance()
-            calendar.set(Calendar.HOUR_OF_DAY, 0)
-            calendar.set(Calendar.MINUTE, 0)
-            calendar.set(Calendar.SECOND, 0)
-            calendar.set(Calendar.MILLISECOND, 0)
-            return calendar.timeInMillis
-        }
+        fun defaultPeriodBoundaries(
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            today: LocalDate = LocalDate.now(zoneId)
+        ): PeriodBoundaries = computePeriodBoundaries(zoneId = zoneId, today = today)
     }
 }

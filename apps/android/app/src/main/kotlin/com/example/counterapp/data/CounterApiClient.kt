@@ -8,6 +8,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -161,21 +165,74 @@ class CounterApiClient(
     // Counters & Event Logs
     // =========================================================================
 
-    suspend fun listCounters(dayStartMs: Long? = null): List<CounterSummaryDto> {
-        val query = dayStartMs?.let { "?dayStartMs=$it" }.orEmpty()
+    suspend fun listCounters(
+        dayStartMs: Long? = null,
+        weekStartMs: Long? = null,
+        monthStartMs: Long? = null,
+        yearStartMs: Long? = null
+    ): List<CounterSummaryDto> {
+        val query = buildPeriodQuery(dayStartMs, weekStartMs, monthStartMs, yearStartMs)
         return execute<CountersListResponseDto>("GET", "/api/v1/counters$query").counters
     }
 
     suspend fun createCounter(request: CreateCounterRequestDto): CounterDto =
         execute("POST", "/api/v1/counters", json.encodeToString(request))
 
-    suspend fun getCounter(id: String, dayStartMs: Long? = null): CounterSummaryDto {
-        val query = dayStartMs?.let { "?dayStartMs=$it" }.orEmpty()
+    suspend fun getCounter(
+        id: String,
+        dayStartMs: Long? = null,
+        weekStartMs: Long? = null,
+        monthStartMs: Long? = null,
+        yearStartMs: Long? = null
+    ): CounterSummaryDto {
+        val query = buildPeriodQuery(dayStartMs, weekStartMs, monthStartMs, yearStartMs)
         return execute("GET", "/api/v1/counters/$id$query")
     }
 
     suspend fun updateCounter(id: String, request: UpdateCounterRequestDto): CounterDto =
-        execute("PATCH", "/api/v1/counters/$id", json.encodeToString(request))
+        execute("PATCH", "/api/v1/counters/$id", serializeUpdateCounterRequest(request))
+
+    private fun buildPeriodQuery(
+        dayStartMs: Long?,
+        weekStartMs: Long?,
+        monthStartMs: Long?,
+        yearStartMs: Long?
+    ): String {
+        val params = buildList {
+            dayStartMs?.let { add("dayStartMs=$it") }
+            weekStartMs?.let { add("weekStartMs=$it") }
+            monthStartMs?.let { add("monthStartMs=$it") }
+            yearStartMs?.let { add("yearStartMs=$it") }
+        }
+        return if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+    }
+
+    internal fun serializeUpdateCounterRequest(request: UpdateCounterRequestDto): String {
+        val obj = buildJsonObject {
+            request.name?.let { put("name", JsonPrimitive(it)) }
+            request.lastIncrementAmount?.let { put("lastIncrementAmount", JsonPrimitive(it)) }
+            request.incrementStep?.let { put("incrementStep", JsonPrimitive(it)) }
+            request.isExpanded?.let { put("isExpanded", JsonPrimitive(it)) }
+            request.sortOrder?.let { put("sortOrder", JsonPrimitive(it)) }
+            when (val field = request.dailyGoal) {
+                is PatchField.Set -> put("dailyGoal", field.value?.let(::JsonPrimitive) ?: JsonNull)
+                PatchField.Unchanged -> Unit
+            }
+            when (val field = request.weeklyGoal) {
+                is PatchField.Set -> put("weeklyGoal", field.value?.let(::JsonPrimitive) ?: JsonNull)
+                PatchField.Unchanged -> Unit
+            }
+            when (val field = request.monthlyGoal) {
+                is PatchField.Set -> put("monthlyGoal", field.value?.let(::JsonPrimitive) ?: JsonNull)
+                PatchField.Unchanged -> Unit
+            }
+            when (val field = request.yearlyGoal) {
+                is PatchField.Set -> put("yearlyGoal", field.value?.let(::JsonPrimitive) ?: JsonNull)
+                PatchField.Unchanged -> Unit
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), obj)
+    }
 
     suspend fun deleteCounter(id: String) {
         execute<Unit>("DELETE", "/api/v1/counters/$id")

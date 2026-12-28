@@ -7,7 +7,9 @@ import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudCounterRepository
 import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.ui.components.ChartBucketPoint
+import com.example.counterapp.ui.components.ChartGoalLine
 import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.theme.GoalColors
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,24 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+fun buildGoalLines(counter: CloudCounter?): List<ChartGoalLine> {
+    if (counter == null) return emptyList()
+    return buildList {
+        counter.dailyGoal?.takeIf { it > 0 }?.let {
+            add(ChartGoalLine(label = "Daily", value = it, color = GoalColors.Daily))
+        }
+        counter.weeklyGoal?.takeIf { it > 0 }?.let {
+            add(ChartGoalLine(label = "Weekly", value = it, color = GoalColors.Weekly))
+        }
+        counter.monthlyGoal?.takeIf { it > 0 }?.let {
+            add(ChartGoalLine(label = "Monthly", value = it, color = GoalColors.Monthly))
+        }
+        counter.yearlyGoal?.takeIf { it > 0 }?.let {
+            add(ChartGoalLine(label = "Yearly", value = it, color = GoalColors.Yearly))
+        }
+    }
+}
 
 class HistoryViewModel(
     private val repository: CloudCounterRepository,
@@ -92,6 +112,14 @@ class HistoryViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = windowAggregation.value.toChartPoints()
+        )
+
+    val goalLines: StateFlow<List<ChartGoalLine>> = _counter
+        .map { buildGoalLines(it) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
         )
 
     init {
