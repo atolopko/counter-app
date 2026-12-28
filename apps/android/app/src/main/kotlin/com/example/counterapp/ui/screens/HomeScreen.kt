@@ -1,6 +1,5 @@
 package com.example.counterapp.ui.screens
 
-import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -43,11 +42,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,11 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -85,10 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -98,9 +88,7 @@ import com.example.counterapp.auth.SignedInGoogleUser
 import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudEventLog
 import com.example.counterapp.data.ServerConfig
-import com.example.counterapp.ui.DataTransferFormat
 import com.example.counterapp.ui.HomeViewModel
-import com.example.counterapp.ui.ImportStatus
 import com.example.counterapp.ui.components.AccountMenuButton
 import com.example.counterapp.ui.components.NonProdEnvironmentBanner
 import java.text.SimpleDateFormat
@@ -125,16 +113,9 @@ fun HomeScreen(
     val counters by viewModel.counters.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
-    val importStatus by viewModel.importStatus.collectAsState()
-    val exportPayload by viewModel.exportPayload.collectAsState()
-    val isExporting by viewModel.isExporting.collectAsState()
-    val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
     var showAddDialog by remember { mutableStateOf(false) }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
     var editingCounter by remember { mutableStateOf<CloudCounter?>(null) }
 
     Scaffold(
@@ -171,41 +152,24 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            var showFabMenu by remember { mutableStateOf(false) }
-            Box {
-                FloatingActionButton(onClick = { showFabMenu = true }) {
-                    Icon(if (showFabMenu) Icons.Default.Close else Icons.Default.Add, contentDescription = "Add")
-                }
-                DropdownMenu(
-                    expanded = showFabMenu,
-                    onDismissRequest = { showFabMenu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("New Counter") },
-                        onClick = {
-                            showFabMenu = false
-                            showAddDialog = true
-                        },
-                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Import Data") },
-                        onClick = {
-                            showFabMenu = false
-                            showImportDialog = true
-                        },
-                        leadingIcon = { Icon(Icons.Default.FileOpen, contentDescription = null) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export Data") },
-                        onClick = {
-                            showFabMenu = false
-                            showExportDialog = true
-                            viewModel.exportData(DataTransferFormat.JSON)
-                        },
-                        leadingIcon = { Icon(Icons.Default.SaveAlt, contentDescription = null) }
-                    )
-                    if (hasPendingLocalMigration) {
+            if (hasPendingLocalMigration) {
+                var showFabMenu by remember { mutableStateOf(false) }
+                Box {
+                    FloatingActionButton(onClick = { showFabMenu = true }) {
+                        Icon(if (showFabMenu) Icons.Default.Close else Icons.Default.Add, contentDescription = "Add")
+                    }
+                    DropdownMenu(
+                        expanded = showFabMenu,
+                        onDismissRequest = { showFabMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New Counter") },
+                            onClick = {
+                                showFabMenu = false
+                                showAddDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) }
+                        )
                         DropdownMenuItem(
                             text = { Text("Migrate Local Data") },
                             onClick = {
@@ -215,6 +179,10 @@ fun HomeScreen(
                             leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) }
                         )
                     }
+                }
+            } else {
+                FloatingActionButton(onClick = { showAddDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "New Counter")
                 }
             }
         }
@@ -290,7 +258,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                "Start fresh or bring in your history.",
+                                "Create your first counter to start tracking.",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -303,16 +271,6 @@ fun HomeScreen(
                                 Icon(Icons.Default.Add, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Create First Counter")
-                            }
-                            OutlinedButton(
-                                onClick = { showImportDialog = true },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp)
-                            ) {
-                                Icon(Icons.Default.FileOpen, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Import Historical Data")
                             }
                         }
                     }
@@ -373,88 +331,6 @@ fun HomeScreen(
             }
         )
     }
-
-    if (showImportDialog) {
-        ImportDialog(
-            onDismiss = { showImportDialog = false },
-            onConfirm = { text, format ->
-                viewModel.importData(text, format)
-                showImportDialog = false
-            }
-        )
-    }
-
-    when (val status = importStatus) {
-        is ImportStatus.Success -> {
-            AlertDialog(
-                onDismissRequest = { viewModel.clearImportStatus() },
-                title = { Text("Import Successful") },
-                text = {
-                    Column {
-                        status.results.forEach { (name, count) ->
-                            Text("$name: $count values added")
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { viewModel.clearImportStatus() }) {
-                        Text("OK")
-                    }
-                }
-            )
-        }
-        is ImportStatus.Error -> {
-            AlertDialog(
-                onDismissRequest = { viewModel.clearImportStatus() },
-                title = { Text("Import Failed") },
-                text = { Text(status.message) },
-                confirmButton = {
-                    Button(onClick = { viewModel.clearImportStatus() }) {
-                        Text("OK")
-                    }
-                }
-            )
-        }
-        else -> {}
-    }
-
-    if (showExportDialog) {
-        val currentFormat = exportPayload?.format ?: DataTransferFormat.JSON
-        val content = exportPayload?.content.orEmpty()
-        ExportDialog(
-            selectedFormat = currentFormat,
-            text = content,
-            isLoading = isExporting,
-            onSelectFormat = { format ->
-                viewModel.exportData(format)
-            },
-            onDismiss = {
-                showExportDialog = false
-                viewModel.clearExportPayload()
-            },
-            onCopy = {
-                clipboardManager.setText(AnnotatedString(content))
-                showExportDialog = false
-                viewModel.clearExportPayload()
-            },
-            onShare = {
-                val mimeType = if (currentFormat == DataTransferFormat.JSON) {
-                    "application/json"
-                } else {
-                    "text/plain"
-                }
-                val sendIntent = Intent().apply {
-                    action = Intent.ACTION_SEND
-                    putExtra(Intent.EXTRA_TEXT, content)
-                    type = mimeType
-                }
-                val shareIntent = Intent.createChooser(sendIntent, "Export Counter Data")
-                context.startActivity(shareIntent)
-                showExportDialog = false
-                viewModel.clearExportPayload()
-            }
-        )
-    }
 }
 
 @Composable
@@ -496,162 +372,6 @@ fun ErrorBanner(
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ExportDialog(
-    selectedFormat: DataTransferFormat,
-    text: String,
-    isLoading: Boolean,
-    onSelectFormat: (DataTransferFormat) -> Unit,
-    onDismiss: () -> Unit,
-    onCopy: () -> Unit,
-    onShare: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Export Data") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    DataTransferFormat.entries.forEachIndexed { index, format ->
-                        SegmentedButton(
-                            selected = selectedFormat == format,
-                            onClick = { if (selectedFormat != format) onSelectFormat(format) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = DataTransferFormat.entries.size
-                            )
-                        ) {
-                            Text(
-                                text = if (format == DataTransferFormat.JSON) "JSON (Lossless)" else "Text",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = if (selectedFormat == DataTransferFormat.JSON) {
-                        "Lossless JSON preserves exact millisecond timestamps and counter metadata."
-                    } else {
-                        "Legacy text format groups increments by date (MM/DD/YY)."
-                    },
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                } else {
-                    TextField(
-                        value = text,
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onCopy,
-                    enabled = !isLoading && text.isNotEmpty()
-                ) {
-                    Text("Copy")
-                }
-                Button(
-                    onClick = onShare,
-                    enabled = !isLoading && text.isNotEmpty()
-                ) {
-                    Text("Share / Save to...")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ImportDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (String, DataTransferFormat) -> Unit
-) {
-    var selectedFormat by remember { mutableStateOf(DataTransferFormat.JSON) }
-    var text by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Import Data") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    DataTransferFormat.entries.forEachIndexed { index, format ->
-                        SegmentedButton(
-                            selected = selectedFormat == format,
-                            onClick = { selectedFormat = format },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = DataTransferFormat.entries.size
-                            )
-                        ) {
-                            Text(
-                                text = if (format == DataTransferFormat.JSON) "JSON (Lossless)" else "Text",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = if (selectedFormat == DataTransferFormat.JSON) {
-                        "Paste a lossless JSON backup exported from Count It!"
-                    } else {
-                        "Format:\nCounter Name\nMM/DD/YY [val1 val2 ...]"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-                TextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    placeholder = {
-                        Text(
-                            if (selectedFormat == DataTransferFormat.JSON) {
-                                "Paste JSON backup here..."
-                            } else {
-                                "Paste text data here..."
-                            }
-                        )
-                    }
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(text, selectedFormat) },
-                enabled = text.isNotBlank()
-            ) {
-                Text("Import")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }
 
 @Composable

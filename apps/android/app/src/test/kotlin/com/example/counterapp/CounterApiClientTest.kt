@@ -7,7 +7,6 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.MigrationCounterInputDto
 import com.example.counterapp.data.MigrationLogInputDto
 import com.example.counterapp.data.ServerConfig
-import com.example.counterapp.data.TextImportRequestDto
 import com.example.counterapp.data.UpdateEventLogRequestDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -178,7 +177,7 @@ class CounterApiClientTest {
     }
 
     @Test
-    fun serializesAndDeserializesCountersLogsMigrationAndTextEndpoints() = runTest(testDispatcher) {
+    fun serializesAndDeserializesCountersLogsAndMigrationEndpoints() = runTest(testDispatcher) {
         val seenPaths = mutableListOf<String>()
         var migrationIdempotencyKey: String? = null
 
@@ -227,13 +226,6 @@ class CounterApiClientTest {
                               "counters": [$SAMPLE_COUNTER_JSON]
                             }
                             """.trimIndent()
-                        )
-                    }
-                    req.method == "POST" && path == "/api/v1/import/text" -> {
-                        jsonResponse(
-                            chain,
-                            200,
-                            """{"importedByCounter":{"Pushups":3},"totalLogsImported":3}"""
                         )
                     }
                     else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
@@ -287,10 +279,6 @@ class CounterApiClientTest {
         assertEquals("mig-001", migrationIdempotencyKey)
         assertEquals(1, migration.migratedCounters)
         assertEquals(1, migration.migratedLogs)
-
-        val textImport = client.importText(TextImportRequestDto(text = "Pushups\n01/01/26 10 20 30"))
-        assertEquals(3, textImport.totalLogsImported)
-        assertEquals(3, textImport.importedByCounter["Pushups"])
         assertTrue(seenPaths.contains("GET /api/v1/counters"))
         assertTrue(seenPaths.contains("POST /api/v1/migrations/import"))
     }

@@ -1,13 +1,11 @@
 package com.example.counterapp.data
 
-import java.util.TimeZone
 import java.util.UUID
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 open class CloudCounterRepository(
     private val apiClient: CounterApiClient,
-    private val timezoneOffsetMinutesProvider: () -> Int = { defaultTimezoneOffsetMinutes() },
     private val idempotencyKeyGenerator: () -> String = { UUID.randomUUID().toString() }
 ) {
     private val exportJsonCodec = Json {
@@ -129,30 +127,5 @@ open class CloudCounterRepository(
             summary[counter.name] = (summary[counter.name] ?: 0) + counter.logs.size
         }
         return summary
-    }
-
-    open suspend fun exportLegacyText(): String {
-        return apiClient.exportText(
-            timezoneOffsetMinutes = timezoneOffsetMinutesProvider()
-        ).text
-    }
-
-    open suspend fun importLegacyText(text: String): Map<String, Int> {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) {
-            throw IllegalArgumentException("Import text cannot be empty.")
-        }
-        val response = apiClient.importText(
-            TextImportRequestDto(
-                text = trimmed,
-                timezoneOffsetMinutes = timezoneOffsetMinutesProvider()
-            )
-        )
-        return response.importedByCounter
-    }
-
-    companion object {
-        fun defaultTimezoneOffsetMinutes(): Int =
-            TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
     }
 }

@@ -236,12 +236,6 @@ class CounterApiClient(
     suspend fun importJson(payload: LosslessExportPayloadDto): JsonImportResponseDto =
         execute("POST", "/api/v1/import/json", json.encodeToString(payload))
 
-    suspend fun exportText(timezoneOffsetMinutes: Int = 0): TextExportResponseDto =
-        execute("GET", "/api/v1/export/text?timezoneOffsetMinutes=$timezoneOffsetMinutes")
-
-    suspend fun importText(request: TextImportRequestDto): TextImportResponseDto =
-        execute("POST", "/api/v1/import/text", json.encodeToString(request))
-
     companion object {
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

@@ -139,15 +139,11 @@ async function run() {
     assert.equal(undone.data.counter.currentCount, 20);
     console.log('  [PASS] Log edit ripple recalculation & Undo');
 
-    // 7. Lossless JSON & Legacy Text Export
+    // 7. Lossless JSON Export
     const jsonExp = await req('GET', '/api/v1/export/json');
     assert.equal(jsonExp.status, 200);
     assert.equal(jsonExp.data.schemaVersion, 1);
-
-    const textExp = await req('GET', '/api/v1/export/text');
-    assert.equal(textExp.status, 200);
-    assert.ok(textExp.data.text.includes(`E2E Counter ${runId}`));
-    console.log('  [PASS] Lossless JSON & Legacy Text export');
+    console.log('  [PASS] Lossless JSON export');
 
     // 8. Observability metrics
     const metricsRes = await req('GET', '/api/v1/admin/metrics');

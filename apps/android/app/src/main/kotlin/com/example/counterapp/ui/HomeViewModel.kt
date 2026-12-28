@@ -12,27 +12,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-enum class DataTransferFormat {
-    JSON,
-    TEXT
-}
-
 data class CounterUiModel(
     val counter: CloudCounter,
     val addedToday: Int,
     val latestLog: CloudEventLog? = null
 )
-
-data class ExportDataPayload(
-    val format: DataTransferFormat,
-    val content: String
-)
-
-sealed class ImportStatus {
-    object Idle : ImportStatus()
-    data class Success(val results: Map<String, Int>) : ImportStatus()
-    data class Error(val message: String) : ImportStatus()
-}
 
 class HomeViewModel(
     private val repository: CloudCounterRepository,
@@ -47,15 +31,6 @@ class HomeViewModel(
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
-
-    private val _importStatus = MutableStateFlow<ImportStatus>(ImportStatus.Idle)
-    val importStatus: StateFlow<ImportStatus> = _importStatus.asStateFlow()
-
-    private val _exportPayload = MutableStateFlow<ExportDataPayload?>(null)
-    val exportPayload: StateFlow<ExportDataPayload?> = _exportPayload.asStateFlow()
-
-    private val _isExporting = MutableStateFlow(false)
-    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
     init {
         refresh()
@@ -196,47 +171,6 @@ class HomeViewModel(
                 _errorMessage.value = formatError(e)
             }
         }
-    }
-
-    fun importData(content: String, format: DataTransferFormat = DataTransferFormat.JSON) {
-        viewModelScope.launch {
-            try {
-                val results = when (format) {
-                    DataTransferFormat.JSON -> repository.importLosslessJson(content)
-                    DataTransferFormat.TEXT -> repository.importLegacyText(content)
-                }
-                _importStatus.value = ImportStatus.Success(results)
-                loadCounters(showLoading = false)
-            } catch (e: Exception) {
-                _importStatus.value = ImportStatus.Error(formatError(e))
-            }
-        }
-    }
-
-    fun clearImportStatus() {
-        _importStatus.value = ImportStatus.Idle
-    }
-
-    fun exportData(format: DataTransferFormat = DataTransferFormat.JSON) {
-        viewModelScope.launch {
-            _isExporting.value = true
-            _errorMessage.value = null
-            try {
-                val content = when (format) {
-                    DataTransferFormat.JSON -> repository.exportLosslessJson()
-                    DataTransferFormat.TEXT -> repository.exportLegacyText()
-                }
-                _exportPayload.value = ExportDataPayload(format = format, content = content)
-            } catch (e: Exception) {
-                _errorMessage.value = formatError(e)
-            } finally {
-                _isExporting.value = false
-            }
-        }
-    }
-
-    fun clearExportPayload() {
-        _exportPayload.value = null
     }
 
     private fun formatError(e: Exception): String = when (e) {

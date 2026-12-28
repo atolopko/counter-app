@@ -142,54 +142,6 @@ class CloudCounterRepositoryTest {
         assertTrue(capturedImportBody.contains("1700000000456"))
     }
 
-    @Test
-    fun legacyTextExportAndImportForwardTimezoneOffsetMinutes() = runTest(testDispatcher) {
-        var capturedExportOffset: String? = null
-        var capturedImportBody = ""
-
-        val mockHttp = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val path = req.url.encodedPath
-                when {
-                    req.method == "GET" && path == "/api/v1/export/text" -> {
-                        capturedExportOffset = req.url.queryParameter("timezoneOffsetMinutes")
-                        jsonResponse(chain, 200, """{"text":"Pushups\n01/01/26 10 15"}""")
-                    }
-                    req.method == "POST" && path == "/api/v1/import/text" -> {
-                        val buffer = Buffer()
-                        req.body?.writeTo(buffer)
-                        capturedImportBody = buffer.readUtf8()
-                        jsonResponse(
-                            chain,
-                            200,
-                            """{"importedByCounter":{"Pushups":2},"totalLogsImported":2}"""
-                        )
-                    }
-                    else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
-                }
-            }
-            .build()
-
-        val client = CounterApiClient(
-            configProvider = { ServerConfig(baseUrl = ServerConfig.DEFAULT_LOCAL_URL, authMode = AndroidAuthMode.DEV) },
-            http = mockHttp,
-            ioDispatcher = testDispatcher
-        )
-        val repository = CloudCounterRepository(
-            apiClient = client,
-            timezoneOffsetMinutesProvider = { -300 }
-        )
-
-        val text = repository.exportLegacyText()
-        assertEquals("Pushups\n01/01/26 10 15", text)
-        assertEquals("-300", capturedExportOffset)
-
-        val summary = repository.importLegacyText(text)
-        assertEquals(mapOf("Pushups" to 2), summary)
-        assertTrue(capturedImportBody.contains("-300"))
-    }
-
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val COUNTER_ID = "c1111111-1111-4111-8111-111111111111"
