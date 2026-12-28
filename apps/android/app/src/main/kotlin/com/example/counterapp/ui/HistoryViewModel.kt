@@ -12,6 +12,7 @@ import com.example.counterapp.ui.components.ChartMode
 import com.example.counterapp.ui.theme.GoalColors
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +44,8 @@ class HistoryViewModel(
     private val repository: CloudCounterRepository,
     private val counterId: String,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
-    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) },
+    private val beforeLoadFlush: suspend () -> Unit = {}
 ) : ViewModel() {
 
     private val _counter = MutableStateFlow<CloudCounter?>(null)
@@ -138,6 +140,13 @@ class HistoryViewModel(
         }
         _errorMessage.value = null
         try {
+            try {
+                beforeLoadFlush()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                // Best-effort flush before reading history from server.
+            }
             val summary = repository.getCounter(counterId)
             val fetchedLogs = repository.getLogsForCounter(counterId)
             _counter.value = summary.counter

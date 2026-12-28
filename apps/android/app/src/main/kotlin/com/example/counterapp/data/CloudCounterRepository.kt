@@ -52,11 +52,18 @@ open class CloudCounterRepository(
         ).toCloudCounter()
     }
 
-    open suspend fun incrementCounter(counterId: String, amount: Int): CloudIncrementResult {
+    open suspend fun incrementCounter(
+        counterId: String,
+        amount: Int,
+        timestampMs: Long? = null,
+        idempotencyKey: String? = null
+    ): CloudIncrementResult {
+        val resolvedKey = idempotencyKey?.takeIf { it.isNotBlank() } ?: idempotencyKeyGenerator()
         val response = apiClient.incrementCounter(
             id = counterId,
             amount = amount,
-            idempotencyKey = idempotencyKeyGenerator()
+            timestampMs = timestampMs,
+            idempotencyKey = resolvedKey
         )
         return CloudIncrementResult(
             counter = response.counter.toCloudCounter(),

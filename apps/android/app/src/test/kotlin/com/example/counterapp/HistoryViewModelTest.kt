@@ -406,12 +406,49 @@ class HistoryViewModelTest {
         )
     }
 
+    @Test
+    fun beforeLoadFlushRunsBeforeFetchingCounterAndLogsAndToleratesFlushFailure() = runTest(testDispatcher) {
+        val events = mutableListOf<String>()
+        fakeRepo.counter = CloudCounter(id = "c-1", name = "Pullups", currentCount = 10)
+        fakeRepo.onGetCounter = { events += "getCounter" }
+        fakeRepo.onGetLogs = { events += "getLogs" }
+
+        val viewModel = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today },
+            beforeLoadFlush = {
+                events += "flush"
+                fakeRepo.counter = fakeRepo.counter.copy(currentCount = 20)
+            }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("flush", "getCounter", "getLogs"), events)
+        assertEquals(20, viewModel.counter.value?.currentCount)
+
+        // Even if beforeLoadFlush throws, HistoryViewModel still fetches server state cleanly
+        val viewModel2 = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today },
+            beforeLoadFlush = { throw RuntimeException("Transient flush failure") }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(20, viewModel2.counter.value?.currentCount)
+        assertNull(viewModel2.errorMessage.value)
+    }
+
     private class FakeHistoryRepository : CloudCounterRepository(
         apiClient = CounterApiClient(configProvider = { ServerConfig() })
     ) {
         var counter = CloudCounter(id = "c-1", name = "Pullups", currentCount = 0)
         var logs = mutableListOf<CloudEventLog>()
         var fetchError: Exception? = null
+        var onGetCounter: (() -> Unit)? = null
+        var onGetLogs: (() -> Unit)? = null
 
         override suspend fun getCounter(
             counterId: String,
@@ -420,11 +457,13 @@ class HistoryViewModelTest {
             monthStartMs: Long?,
             yearStartMs: Long?
         ): CloudCounterSummary {
+            onGetCounter?.invoke()
             fetchError?.let { throw it }
             return CloudCounterSummary(counter = counter)
         }
 
         override suspend fun getLogsForCounter(counterId: String): List<CloudEventLog> {
+            onGetLogs?.invoke()
             fetchError?.let { throw it }
             return logs.toList()
         }
