@@ -80,7 +80,7 @@ export class MetricsService {
 
     this.counterEventsTotal = new Counter({
       name: 'counter_app_events_total',
-      help: 'Total counter domain events (increment, undo, migration, import)',
+      help: 'Total counter domain events (increment, undo, import)',
       labelNames: ['env', 'event_type'],
       registers: [this.registry]
     });

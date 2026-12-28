@@ -51,7 +51,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
       info: {
         title: 'Count It! API',
         description:
-          'Cloud-synced multi-user counter tracking, event log history, Room migration, and lossless backup API',
+          'Cloud-synced multi-user counter tracking, event log history, and lossless JSON backup/restore API',
         version: '0.1.0'
       },
       components: {

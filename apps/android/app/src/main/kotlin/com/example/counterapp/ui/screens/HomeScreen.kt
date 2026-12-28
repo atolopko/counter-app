@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -53,8 +52,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -103,8 +100,6 @@ fun HomeScreen(
     onNavigateToHistory: (String) -> Unit,
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
-    hasPendingLocalMigration: Boolean = false,
-    onOpenMigrationDialog: () -> Unit = {},
     onLongPressTitle: () -> Unit = {},
     onOpenDevMode: () -> Unit = {},
     onSwitchToProd: () -> Unit = {},
@@ -152,38 +147,8 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (hasPendingLocalMigration) {
-                var showFabMenu by remember { mutableStateOf(false) }
-                Box {
-                    FloatingActionButton(onClick = { showFabMenu = true }) {
-                        Icon(if (showFabMenu) Icons.Default.Close else Icons.Default.Add, contentDescription = "Add")
-                    }
-                    DropdownMenu(
-                        expanded = showFabMenu,
-                        onDismissRequest = { showFabMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("New Counter") },
-                            onClick = {
-                                showFabMenu = false
-                                showAddDialog = true
-                            },
-                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Migrate Local Data") },
-                            onClick = {
-                                showFabMenu = false
-                                onOpenMigrationDialog()
-                            },
-                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) }
-                        )
-                    }
-                }
-            } else {
-                FloatingActionButton(onClick = { showAddDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "New Counter")
-                }
+            FloatingActionButton(onClick = { showAddDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "New Counter")
             }
         }
     ) { padding ->
