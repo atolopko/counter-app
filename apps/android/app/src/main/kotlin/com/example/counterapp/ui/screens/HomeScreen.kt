@@ -9,6 +9,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -37,8 +39,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -50,7 +54,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,12 +72,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -294,7 +299,14 @@ fun HomeScreen(
                                 onUndo = { viewModel.undoLastIncrement(model.counter) },
                                 onEdit = { editingCounter = model.counter },
                                 onViewHistory = { onNavigateToHistory(model.counter.id) },
-                                onToggleExpand = { viewModel.updateCounter(model.counter.copy(isExpanded = it)) }
+                                onToggleExpand = { isExpanded, step ->
+                                    viewModel.updateCounter(
+                                        model.counter.copy(
+                                            isExpanded = isExpanded,
+                                            incrementStep = step
+                                        )
+                                    )
+                                }
                             )
                         }
                     }
@@ -580,6 +592,7 @@ private fun CounterGoalsProgressSection(
     ) {
         entries.forEach { entry ->
             val percent = computeGoalProgressPercent(entry.added, entry.goal)
+            val isGoalAccomplished = entry.added >= entry.goal
             val fraction = (entry.added.coerceAtLeast(0).toFloat() / entry.goal.toFloat())
                 .coerceIn(0f, 1f)
             Column(
@@ -591,12 +604,45 @@ private fun CounterGoalsProgressSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${entry.label}: $percent%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = entry.color
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${entry.label}: $percent%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = entry.color
+                        )
+                        AnimatedVisibility(
+                            visible = isGoalAccomplished,
+                            enter = scaleIn(
+                                initialScale = 0.2f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) + fadeIn(),
+                            exit = scaleOut() + fadeOut()
+                        ) {
+                            val checkScale by animateFloatAsState(
+                                targetValue = if (isGoalAccomplished) 1f else 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "goalCheckScale"
+                            )
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "${entry.label} goal accomplished",
+                                tint = entry.color,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer(scaleX = checkScale, scaleY = checkScale)
+                            )
+                        }
+                    }
                     Text(
                         text = "${entry.added} / ${entry.goal}",
                         style = MaterialTheme.typography.labelSmall,
@@ -631,9 +677,45 @@ fun CounterItem(
     onUndo: () -> Unit,
     onEdit: () -> Unit,
     onViewHistory: () -> Unit,
-    onToggleExpand: (Boolean) -> Unit
+    onToggleExpand: (isExpanded: Boolean, incrementStep: Int) -> Unit
 ) {
     var showUndoConfirmation by remember { mutableStateOf(false) }
+    var editStepText by remember(counter.id) {
+        mutableStateOf(counter.incrementStep.toString())
+    }
+    var isStepFocused by remember(counter.id) { mutableStateOf(false) }
+
+    LaunchedEffect(counter.incrementStep, isStepFocused) {
+        if (!isStepFocused) {
+            editStepText = counter.incrementStep.toString()
+        }
+    }
+
+    val focusManager = LocalFocusManager.current
+    val parsedStep = parsePositiveStep(editStepText)
+    val resolveStepForCommit: () -> Int = {
+        val parsed = parsePositiveStep(editStepText)
+        if (parsed != null) {
+            editStepText = parsed.toString()
+            parsed
+        } else {
+            editStepText = counter.incrementStep.toString()
+            counter.incrementStep
+        }
+    }
+    val commitStepEdit: () -> Unit = {
+        val resolved = resolveStepForCommit()
+        if (resolved != counter.incrementStep) {
+            onUpdateIncrementStep(resolved)
+        }
+    }
+    val latestCommitStepEdit by rememberUpdatedState(commitStepEdit)
+
+    DisposableEffect(counter.id) {
+        onDispose {
+            latestCommitStepEdit()
+        }
+    }
 
     if (showUndoConfirmation) {
         val detailText = if (latestLog != null) {
@@ -674,7 +756,17 @@ fun CounterItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onToggleExpand(!counter.isExpanded) },
+                    .clickable {
+                        val stepToPersist = if (counter.isExpanded) {
+                            val resolved = resolveStepForCommit()
+                            isStepFocused = false
+                            focusManager.clearFocus()
+                            resolved
+                        } else {
+                            counter.incrementStep
+                        }
+                        onToggleExpand(!counter.isExpanded, stepToPersist)
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -717,7 +809,7 @@ fun CounterItem(
                         }
                     }
                     IconButton(onClick = { showUndoConfirmation = true }) {
-                        Icon(Icons.Default.Undo, contentDescription = "Undo")
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                     }
                     IconButton(onClick = onViewHistory) {
                         Icon(Icons.Default.History, contentDescription = "History")
@@ -743,17 +835,7 @@ fun CounterItem(
                             fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-
-                    AnimatedCounterText(
-                        count = addedToday,
-                        prefix = "Today: ",
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 12.dp)
+                        modifier = Modifier.padding(top = 12.dp, bottom = 12.dp)
                     )
 
                     val goalEntries = remember(
@@ -799,31 +881,6 @@ fun CounterItem(
                             modifier = Modifier.weight(0.45f),
                             contentAlignment = Alignment.Center
                         ) {
-                            var editStepText by remember(counter.id) {
-                                mutableStateOf(counter.incrementStep.toString())
-                            }
-                            var isStepFocused by remember(counter.id) { mutableStateOf(false) }
-
-                            LaunchedEffect(counter.incrementStep, isStepFocused) {
-                                if (!isStepFocused) {
-                                    editStepText = counter.incrementStep.toString()
-                                }
-                            }
-
-                            val focusManager = LocalFocusManager.current
-                            val parsedStep = parsePositiveStep(editStepText)
-                            val commitStepEdit: () -> Unit = {
-                                val parsed = parsePositiveStep(editStepText)
-                                if (parsed != null) {
-                                    if (parsed != counter.incrementStep) {
-                                        onUpdateIncrementStep(parsed)
-                                    }
-                                    editStepText = parsed.toString()
-                                } else {
-                                    editStepText = counter.incrementStep.toString()
-                                }
-                            }
-
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = "Step",
@@ -844,7 +901,8 @@ fun CounterItem(
                                                 onAdjustIncrement(nextAmount, step)
                                             }
                                         },
-                                        enabled = parsedStep != null,
+                                        enabled = parsedStep != null &&
+                                            !(counter.lastIncrementAmount <= 1 && parsedStep == counter.incrementStep),
                                         modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
@@ -919,7 +977,12 @@ fun CounterItem(
                             modifier = Modifier
                                 .weight(0.55f)
                                 .height(64.dp),
-                            onClick = { onIncrement(counter.lastIncrementAmount) },
+                            onClick = {
+                                commitStepEdit()
+                                isStepFocused = false
+                                focusManager.clearFocus()
+                                onIncrement(counter.lastIncrementAmount)
+                            },
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
@@ -958,6 +1021,7 @@ fun AddEditCounterDialog(
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(initialName) }
+    var nameEdited by remember { mutableStateOf(initialName.isNotEmpty()) }
     var amountText by remember { mutableStateOf(initialAmount.toString()) }
     var stepText by remember { mutableStateOf(initialStep.toString()) }
     var dailyGoalText by remember { mutableStateOf(initialDailyGoal?.toString().orEmpty()) }
@@ -967,11 +1031,16 @@ fun AddEditCounterDialog(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmName by remember { mutableStateOf("") }
 
+    val nameInvalid = name.trim().isEmpty()
+    val showNameError = nameEdited && nameInvalid
+    val amountInvalid = parsePositiveStep(amountText) == null
+    val stepInvalid = parsePositiveStep(stepText) == null
     val dailyGoalInvalid = dailyGoalText.isNotBlank() && parsePositiveStep(dailyGoalText) == null
     val weeklyGoalInvalid = weeklyGoalText.isNotBlank() && parsePositiveStep(weeklyGoalText) == null
     val monthlyGoalInvalid = monthlyGoalText.isNotBlank() && parsePositiveStep(monthlyGoalText) == null
     val yearlyGoalInvalid = yearlyGoalText.isNotBlank() && parsePositiveStep(yearlyGoalText) == null
     val hasInvalidGoal = dailyGoalInvalid || weeklyGoalInvalid || monthlyGoalInvalid || yearlyGoalInvalid
+    val isFormValid = !nameInvalid && !amountInvalid && !stepInvalid && !hasInvalidGoal
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -1027,14 +1096,25 @@ fun AddEditCounterDialog(
             ) {
                 TextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = {
+                        name = it
+                        nameEdited = true
+                    },
                     label = { Text("Name") },
+                    isError = showNameError,
+                    supportingText = if (showNameError) {
+                        { Text("Name is required") }
+                    } else null,
                     singleLine = true
                 )
                 TextField(
                     value = amountText,
                     onValueChange = { amountText = it.filter { ch -> ch.isDigit() } },
                     label = { Text("Default Increment") },
+                    isError = amountInvalid,
+                    supportingText = if (amountInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true
                 )
@@ -1042,6 +1122,10 @@ fun AddEditCounterDialog(
                     value = stepText,
                     onValueChange = { stepText = it.filter { ch -> ch.isDigit() } },
                     label = { Text("Step") },
+                    isError = stepInvalid,
+                    supportingText = if (stepInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true
                 )
@@ -1117,15 +1201,17 @@ fun AddEditCounterDialog(
         },
         confirmButton = {
             Button(
-                enabled = !hasInvalidGoal,
+                enabled = isFormValid,
                 onClick = {
-                    val amount = parsePositiveStep(amountText) ?: initialAmount.coerceAtLeast(1)
-                    val step = parsePositiveStep(stepText) ?: initialStep.coerceAtLeast(1)
+                    val trimmedName = name.trim()
+                    if (trimmedName.isEmpty()) return@Button
+                    val amount = parsePositiveStep(amountText) ?: return@Button
+                    val step = parsePositiveStep(stepText) ?: return@Button
                     val dailyGoal = if (dailyGoalText.isBlank()) null else parsePositiveStep(dailyGoalText)
                     val weeklyGoal = if (weeklyGoalText.isBlank()) null else parsePositiveStep(weeklyGoalText)
                     val monthlyGoal = if (monthlyGoalText.isBlank()) null else parsePositiveStep(monthlyGoalText)
                     val yearlyGoal = if (yearlyGoalText.isBlank()) null else parsePositiveStep(yearlyGoalText)
-                    onConfirm(name, amount, step, dailyGoal, weeklyGoal, monthlyGoal, yearlyGoal)
+                    onConfirm(trimmedName, amount, step, dailyGoal, weeklyGoal, monthlyGoal, yearlyGoal)
                 }
             ) {
                 Text("Save")

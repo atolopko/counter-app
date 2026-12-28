@@ -658,13 +658,363 @@ class HomeViewModelTest {
             assertTrue(store.loadAll().isEmpty())
         }
 
+    @Test
+    fun deleteCounterPreservesPendingIncrementsWhenDeleteFailsAndDropsOnSuccess() = runTest(testDispatcher) {
+        val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+        fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Enqueue an offline increment so 1 pending item exists on disk
+        fakeRepo.incrementError = IOException("Offline")
+        viewModel.incrementCounter(counter, 10)
+        runCurrent()
+        assertEquals(1, store.loadAll().size)
+
+        // Attempt delete while offline -> DELETE fails -> counter restored AND pending increment preserved!
+        fakeRepo.deleteError = IOException("Offline delete failed")
+        viewModel.deleteCounter(viewModel.counters.value.single().counter)
+        runCurrent()
+
+        assertEquals(1, viewModel.counters.value.size)
+        assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+        assertEquals(1, store.loadAll().size)
+        assertEquals(1, coordinator.getPendingForCounter("scope-1", "c-1").size)
+        assertEquals("Offline delete failed", viewModel.errorMessage.value)
+
+        // Now server DELETE succeeds -> pending increments are dropped!
+        fakeRepo.deleteError = null
+        viewModel.deleteCounter(viewModel.counters.value.single().counter)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.counters.value.isEmpty())
+        assertTrue(store.loadAll().isEmpty())
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+    }
+
+    @Test
+    fun undoDoesNotCallServerUndoWhenNewerPendingItemExistsOrInFlightItemReEntersFlight() =
+        runTest(testDispatcher) {
+            val counter = CloudCounter(id = "c-1", name = "Pushups", currentCount = 50, lastIncrementAmount = 10)
+            fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+
+            val store = InMemoryPendingIncrementStore()
+            var seq = 0
+            val coordinator = IncrementSyncCoordinator(
+                repository = fakeRepo,
+                store = store,
+                scope = this,
+                activeScopeProvider = { "scope-1" },
+                idGenerator = { "evt-${++seq}" },
+                clock = { dayStartMs + 2_000L }
+            )
+            val viewModel = HomeViewModel(
+                repository = fakeRepo,
+                periodBoundariesProvider = { testBoundaries },
+                syncCoordinator = coordinator,
+                activeScopeKeyProvider = { "scope-1" },
+                clock = { dayStartMs + 2_000L }
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // First increment is in-flight; user taps Undo, then BEFORE evt-1 finishes, user taps +10 again (evt-2).
+            // evt-1 succeeds while evt-2 is still queued -> Undo must cancel evt-2 locally, NOT call server /undo!
+            val gate1 = CompletableDeferred<Unit>()
+            val gate2 = CompletableDeferred<Unit>()
+            fakeRepo.incrementHandler = { key ->
+                when (key) {
+                    "evt-1" -> gate1.await()
+                    "evt-2" -> {
+                        gate2.await()
+                        throw IOException("Offline")
+                    }
+                }
+            }
+
+            viewModel.incrementCounter(counter, 10) // evt-1 in-flight
+            runCurrent()
+            viewModel.undoLastIncrement(viewModel.counters.value.single().counter) // sees evt-1 InFlight, awaits drain
+            runCurrent()
+
+            // While undo is awaiting evt-1, user taps +5 (evt-2 queued)
+            viewModel.incrementCounter(viewModel.counters.value.single().counter, 5)
+            assertEquals(65, viewModel.counters.value.single().counter.currentCount)
+
+            // evt-1 finishes syncing; evt-2 enters flight and fails transiently -> undo cancels evt-2 locally!
+            gate1.complete(Unit)
+            gate2.complete(Unit)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(0, fakeRepo.undoCalls)
+            assertEquals(60, viewModel.counters.value.single().counter.currentCount)
+            assertEquals(15, viewModel.counters.value.single().addedToday)
+            assertTrue(store.loadAll().isEmpty())
+            assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+        }
+
+    @Test
+    fun outOfOrderUpdateCounterPatchesNeverClobberNewerStateOrDoubleCount() = runTest(testDispatcher) {
+        val counter = CloudCounter(
+            id = "c-1",
+            name = "Pushups",
+            currentCount = 50,
+            lastIncrementAmount = 10,
+            incrementStep = 5
+        )
+        fakeRepo.summaries = mutableListOf(CloudCounterSummary(counter = counter, addedToday = 5))
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val firstPatchGate = CompletableDeferred<Unit>()
+        val secondPatchGate = CompletableDeferred<Unit>()
+        var patchCall = 0
+        fakeRepo.updateHandler = {
+            patchCall += 1
+            if (patchCall == 1) {
+                firstPatchGate.await()
+            } else {
+                secondPatchGate.await()
+            }
+        }
+
+        // Rapid Step + taps: 10 -> 15 (PATCH #1), then 15 -> 20 (PATCH #2)
+        viewModel.updateCounter(viewModel.counters.value.single().counter.copy(lastIncrementAmount = 15))
+        viewModel.updateCounter(viewModel.counters.value.single().counter.copy(lastIncrementAmount = 20))
+        runCurrent()
+        assertEquals(20, viewModel.counters.value.single().counter.lastIncrementAmount)
+
+        // PATCH #2 finishes FIRST, then older PATCH #1 finishes SECOND
+        secondPatchGate.complete(Unit)
+        runCurrent()
+        assertEquals(20, viewModel.counters.value.single().counter.lastIncrementAmount)
+
+        firstPatchGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+        // Stale PATCH #1 must NOT clobber 20 back to 15!
+        assertEquals(20, viewModel.counters.value.single().counter.lastIncrementAmount)
+        assertEquals(50, viewModel.counters.value.single().counter.currentCount)
+
+        // Now verify stale PATCH failure never rolls back a newer successful PATCH
+        val failingPatchGate = CompletableDeferred<Unit>()
+        val winningPatchGate = CompletableDeferred<Unit>()
+        var secondRoundCall = 0
+        fakeRepo.updateHandler = {
+            secondRoundCall += 1
+            if (secondRoundCall == 1) {
+                failingPatchGate.await()
+                throw IOException("Stale patch network timeout")
+            } else {
+                winningPatchGate.await()
+            }
+        }
+        viewModel.updateCounter(viewModel.counters.value.single().counter.copy(lastIncrementAmount = 25))
+        viewModel.updateCounter(viewModel.counters.value.single().counter.copy(lastIncrementAmount = 30))
+        runCurrent()
+
+        winningPatchGate.complete(Unit)
+        runCurrent()
+        assertEquals(30, viewModel.counters.value.single().counter.lastIncrementAmount)
+
+        failingPatchGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(30, viewModel.counters.value.single().counter.lastIncrementAmount)
+        assertNull(viewModel.errorMessage.value)
+    }
+
+    @Test
+    fun syncedEventDivergenceReconcilesAllFourPeriodTotalsWithoutDoubleCounting() = runTest(testDispatcher) {
+        val counter = CloudCounter(
+            id = "c-1",
+            name = "Pushups",
+            currentCount = 50,
+            lastIncrementAmount = 10,
+            dailyGoal = 20
+        )
+        fakeRepo.summaries = mutableListOf(
+            CloudCounterSummary(
+                counter = counter,
+                addedToday = 5,
+                addedThisWeek = 15,
+                addedThisMonth = 30,
+                addedThisYear = 50
+            )
+        )
+
+        val incrementGate = CompletableDeferred<Unit>()
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Hold increment in-flight while server ALREADY committed it (simulating HTTP response delayed after DB commit)
+        fakeRepo.incrementGate = incrementGate
+        viewModel.incrementCounter(counter, 10)
+        runCurrent()
+
+        // Simulate fetchCounters timing out waiting for drain (>2s) and returning server's already-committed totals
+        // while pending item is STILL in the queue (causing transient double-count until syncedEvents settles)
+        val serverCommitted = counter.copy(currentCount = 60, lastIncrementAmount = 10)
+        var returnAlreadyCommitted = true
+        fakeRepo.fetchHook = {
+            if (returnAlreadyCommitted) {
+                returnAlreadyCommitted = false
+                listOf(
+                    CloudCounterSummary(
+                        counter = serverCommitted,
+                        addedToday = 15,
+                        addedThisWeek = 25,
+                        addedThisMonth = 40,
+                        addedThisYear = 60
+                    )
+                )
+            } else {
+                null
+            }
+        }
+        viewModel.refresh()
+        advanceTimeBy(2_500L)
+        runCurrent()
+
+        // Now release in-flight increment response -> syncedEvents fires with server count=60 while UI had 70
+        // -> HomeViewModel must reconcile ALL 4 period totals back to exact server truth (60/15/25/40/60)!
+        incrementGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val reconciled = viewModel.counters.value.single()
+        assertEquals(60, reconciled.counter.currentCount)
+        assertEquals(15, reconciled.addedToday)
+        assertEquals(25, reconciled.addedThisWeek)
+        assertEquals(40, reconciled.addedThisMonth)
+        assertEquals(60, reconciled.addedThisYear)
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+    }
+
+    @Test
+    fun concurrentFetchAndDrainReconcilesWithoutDoubleCountingPeriodTotals() = runTest(testDispatcher) {
+        val counter = CloudCounter(
+            id = "c-1",
+            name = "Pushups",
+            currentCount = 50,
+            lastIncrementAmount = 10,
+            dailyGoal = 20
+        )
+        fakeRepo.summaries = mutableListOf(
+            CloudCounterSummary(
+                counter = counter,
+                addedToday = 5,
+                addedThisWeek = 15,
+                addedThisMonth = 30,
+                addedThisYear = 50
+            )
+        )
+
+        val store = InMemoryPendingIncrementStore()
+        val coordinator = IncrementSyncCoordinator(
+            repository = fakeRepo,
+            store = store,
+            scope = this,
+            activeScopeProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        val viewModel = HomeViewModel(
+            repository = fakeRepo,
+            periodBoundariesProvider = { testBoundaries },
+            syncCoordinator = coordinator,
+            activeScopeKeyProvider = { "scope-1" },
+            clock = { dayStartMs + 2_000L }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Simulate a fetchCounters call that starts, then an increment is enqueued AND finishes draining
+        // BEFORE fetchCounters returns stale pre-increment server totals.
+        val fetchGate = CompletableDeferred<Unit>()
+        var interceptedRefresh = false
+        fakeRepo.fetchHook = {
+            if (!interceptedRefresh) {
+                interceptedRefresh = true
+                // Capture stale snapshot before awaiting gate
+                val staleSnapshot = fakeRepo.summaries.toList()
+                fetchGate.await()
+                staleSnapshot
+            } else {
+                null
+            }
+        }
+
+        viewModel.refresh()
+        runCurrent()
+
+        // Enqueue +10 while refresh is suspended inside fetchCounters -> drains completely on server (count=60, today=15)
+        viewModel.incrementCounter(viewModel.counters.value.single().counter, 10)
+        runCurrent()
+        assertEquals(SyncStatus.Saved, viewModel.syncStatus.value)
+
+        // Now release stale fetchCounters response -> drainCompletionVersion changed mid-fetch,
+        // so HomeViewModel must reconcile to exact server totals (60 / 15 / 25 / 40 / 60), neither dropped nor double-counted!
+        fetchGate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val reconciled = viewModel.counters.value.single()
+        assertEquals(60, reconciled.counter.currentCount)
+        assertEquals(15, reconciled.addedToday)
+        assertEquals(25, reconciled.addedThisWeek)
+        assertEquals(40, reconciled.addedThisMonth)
+        assertEquals(60, reconciled.addedThisYear)
+    }
+
     private class FakeCloudCounterRepository : CloudCounterRepository(
         apiClient = CounterApiClient(configProvider = { ServerConfig() })
     ) {
         var summaries = mutableListOf<CloudCounterSummary>()
         var fetchError: Exception? = null
+        var deleteError: Exception? = null
         var incrementError: Exception? = null
         var incrementGate: CompletableDeferred<Unit>? = null
+        var incrementHandler: (suspend (String?) -> Unit)? = null
+        var updateHandler: (suspend () -> Unit)? = null
+        var fetchHook: (suspend () -> List<CloudCounterSummary>?)? = null
         var nextIncrementIsIdempotentReplay: Boolean = false
         val incrementKeysSeen = mutableListOf<String?>()
         val incrementTimestampsSeen = mutableListOf<Long?>()
@@ -683,6 +1033,7 @@ class HomeViewModelTest {
             yearStartMs: Long?
         ): List<CloudCounterSummary> {
             fetchError?.let { throw it }
+            fetchHook?.invoke()?.let { return it }
             return summaries.toList()
         }
 
@@ -722,6 +1073,7 @@ class HomeViewModelTest {
             monthlyGoal: PatchField<Int?>,
             yearlyGoal: PatchField<Int?>
         ): CloudCounter {
+            updateHandler?.invoke()
             lastUpdatedIncrementAmount = lastIncrementAmount
             lastUpdatedIncrementStep = incrementStep
             lastDailyGoalPatch = dailyGoal
@@ -753,6 +1105,7 @@ class HomeViewModelTest {
         ): CloudIncrementResult {
             incrementKeysSeen += idempotencyKey
             incrementTimestampsSeen += timestampMs
+            incrementHandler?.invoke(idempotencyKey)
             incrementGate?.await()
             incrementError?.let { throw it }
 
@@ -798,6 +1151,7 @@ class HomeViewModelTest {
         }
 
         override suspend fun deleteCounter(counterId: String) {
+            deleteError?.let { throw it }
             summaries.removeAll { it.counter.id == counterId }
         }
 

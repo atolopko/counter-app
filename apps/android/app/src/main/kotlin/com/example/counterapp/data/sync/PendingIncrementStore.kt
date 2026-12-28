@@ -8,6 +8,9 @@ import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -64,6 +67,7 @@ fun resolveActiveSyncScopeKey(
 interface PendingIncrementStore {
     fun loadAll(): List<PendingIncrement>
     fun saveAll(items: List<PendingIncrement>)
+    fun awaitPendingWrites() {}
 }
 
 class InMemoryPendingIncrementStore(
@@ -82,57 +86,88 @@ class InMemoryPendingIncrementStore(
 }
 
 class FilePendingIncrementStore(
-    private val file: File
+    private val file: File,
+    private val writeExecutor: ExecutorService? = null
 ) : PendingIncrementStore {
     private val lock = Any()
+    private val futureLock = Any()
+    private var lastWriteFuture: Future<*>? = null
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    override fun loadAll(): List<PendingIncrement> = synchronized(lock) {
-        if (!file.exists() || file.length() == 0L) {
-            return emptyList()
-        }
-        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.trim()
-            ?: return emptyList()
-        if (raw.isEmpty()) return emptyList()
+    override fun loadAll(): List<PendingIncrement> {
+        runCatching { awaitPendingWrites() }
+        return synchronized(lock) {
+            if (!file.exists() || file.length() == 0L) {
+                return emptyList()
+            }
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.trim()
+                ?: return emptyList()
+            if (raw.isEmpty()) return emptyList()
 
-        runCatching {
-            json.decodeFromString<PendingIncrementEnvelope>(raw).items
-        }.getOrElse {
-            runCatching { json.decodeFromString<List<PendingIncrement>>(raw) }
-                .getOrDefault(emptyList())
+            runCatching {
+                json.decodeFromString<PendingIncrementEnvelope>(raw).items
+            }.getOrElse {
+                runCatching { json.decodeFromString<List<PendingIncrement>>(raw) }
+                    .getOrDefault(emptyList())
+            }
         }
     }
 
     override fun saveAll(items: List<PendingIncrement>) {
-        synchronized(lock) {
-            val parent = file.parentFile
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs()
+        val snapshot = items.toList()
+        val executor = writeExecutor
+        if (executor == null) {
+            synchronized(lock) {
+                writeSnapshotLocked(snapshot)
             }
-            val payload = json.encodeToString(PendingIncrementEnvelope(version = 1, items = items))
-            val tempFile = File(parent ?: File("."), "${file.name}.tmp")
-            FileOutputStream(tempFile).use { fos ->
-                fos.write(payload.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                runCatching { fos.fd.sync() }
+        } else {
+            synchronized(futureLock) {
+                lastWriteFuture = executor.submit {
+                    synchronized(lock) {
+                        writeSnapshotLocked(snapshot)
+                    }
+                }
             }
-            try {
-                Files.move(
-                    tempFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tempFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
+        }
+    }
+
+    override fun awaitPendingWrites() {
+        val future = synchronized(futureLock) { lastWriteFuture } ?: return
+        try {
+            future.get()
+        } catch (e: ExecutionException) {
+            throw (e.cause ?: e)
+        }
+    }
+
+    private fun writeSnapshotLocked(items: List<PendingIncrement>) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val payload = json.encodeToString(PendingIncrementEnvelope(version = 1, items = items))
+        val tempFile = File(parent ?: File("."), "${file.name}.tmp")
+        FileOutputStream(tempFile).use { fos ->
+            fos.write(payload.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        try {
+            Files.move(
+                tempFile.toPath(),
+                file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tempFile.toPath(),
+                file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
         }
     }
 }
