@@ -74,6 +74,10 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
         name: 'Push-ups',
         lastIncrementAmount: 20,
         incrementStep: 5,
+        dailyGoal: 50,
+        weeklyGoal: 300,
+        monthlyGoal: 1200,
+        yearlyGoal: 15000,
         isExpanded: true,
         sortOrder: 0
       }
@@ -128,7 +132,15 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
     expect(jsonBackup.schemaVersion).toBe(1);
     expect(jsonBackup.counters).toHaveLength(2);
     expect(jsonBackup.counters[0].incrementStep).toBe(5);
+    expect(jsonBackup.counters[0].dailyGoal).toBe(50);
+    expect(jsonBackup.counters[0].weeklyGoal).toBe(300);
+    expect(jsonBackup.counters[0].monthlyGoal).toBe(1200);
+    expect(jsonBackup.counters[0].yearlyGoal).toBe(15000);
     expect(jsonBackup.counters[1].incrementStep).toBe(1);
+    expect(jsonBackup.counters[1].dailyGoal).toBeNull();
+    expect(jsonBackup.counters[1].weeklyGoal).toBeNull();
+    expect(jsonBackup.counters[1].monthlyGoal).toBeNull();
+    expect(jsonBackup.counters[1].yearlyGoal).toBeNull();
     expect(jsonBackup.counters[0].logs[0].timestampMs).toBe(ts1);
 
     // Import into OTHER_EMAIL
@@ -155,9 +167,17 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
     expect(otherBackup.counters[0].currentCount).toBe(50);
     expect(otherBackup.counters[0].lastIncrementAmount).toBe(5);
     expect(otherBackup.counters[0].incrementStep).toBe(5);
+    expect(otherBackup.counters[0].dailyGoal).toBe(50);
+    expect(otherBackup.counters[0].weeklyGoal).toBe(300);
+    expect(otherBackup.counters[0].monthlyGoal).toBe(1200);
+    expect(otherBackup.counters[0].yearlyGoal).toBe(15000);
     expect(otherBackup.counters[0].isExpanded).toBe(true);
     expect(otherBackup.counters[0].sortOrder).toBe(0);
     expect(otherBackup.counters[1].incrementStep).toBe(1);
+    expect(otherBackup.counters[1].dailyGoal).toBeNull();
+    expect(otherBackup.counters[1].weeklyGoal).toBeNull();
+    expect(otherBackup.counters[1].monthlyGoal).toBeNull();
+    expect(otherBackup.counters[1].yearlyGoal).toBeNull();
     expect(otherBackup.counters[0].logs.map((l: { timestampMs: number }) => l.timestampMs)).toEqual(
       jsonBackup.counters[0].logs.map((l: { timestampMs: number }) => l.timestampMs)
     );
@@ -200,5 +220,9 @@ describe('Lossless JSON Export & Import (PGlite)', () => {
     expect(imported.json().countersImported).toBe(1);
     expect(imported.json().counters[0].name).toBe('Legacy Counter');
     expect(imported.json().counters[0].incrementStep).toBe(1);
+    expect(imported.json().counters[0].dailyGoal).toBeNull();
+    expect(imported.json().counters[0].weeklyGoal).toBeNull();
+    expect(imported.json().counters[0].monthlyGoal).toBeNull();
+    expect(imported.json().counters[0].yearlyGoal).toBeNull();
   });
 });

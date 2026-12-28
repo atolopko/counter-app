@@ -78,6 +78,7 @@ fun HistoryScreen(
     val selectedRange by viewModel.selectedRange.collectAsState()
     val chartMode by viewModel.chartMode.collectAsState()
     val chartPoints by viewModel.chartPoints.collectAsState()
+    val goalLines by viewModel.goalLines.collectAsState()
     val canGoNext by viewModel.canGoNext.collectAsState()
     var editingLog by remember { mutableStateOf<CloudEventLog?>(null) }
 
@@ -236,7 +237,7 @@ fun HistoryScreen(
                     HistoryChart(
                         points = chartPoints,
                         mode = chartMode,
-                        goalLines = emptyList(),
+                        goalLines = goalLines,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)

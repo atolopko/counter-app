@@ -72,6 +72,10 @@ export const CounterDtoSchema = z.object({
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
   incrementStep: z.number().int().positive(),
+  dailyGoal: z.number().int().positive().nullable().default(null),
+  weeklyGoal: z.number().int().positive().nullable().default(null),
+  monthlyGoal: z.number().int().positive().nullable().default(null),
+  yearlyGoal: z.number().int().positive().nullable().default(null),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0),
   createdAt: IsoTimestampSchema,
@@ -81,6 +85,9 @@ export type CounterDto = z.infer<typeof CounterDtoSchema>;
 
 export const CounterSummaryDtoSchema = CounterDtoSchema.extend({
   addedToday: z.number().int(),
+  addedThisWeek: z.number().int(),
+  addedThisMonth: z.number().int(),
+  addedThisYear: z.number().int(),
   latestLog: EventLogDtoSchema.nullable()
 });
 export type CounterSummaryDto = z.infer<typeof CounterSummaryDtoSchema>;
@@ -89,6 +96,10 @@ export const CreateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160),
   lastIncrementAmount: z.number().int().default(10),
   incrementStep: z.number().int().positive().default(1),
+  dailyGoal: z.number().int().positive().nullish(),
+  weeklyGoal: z.number().int().positive().nullish(),
+  monthlyGoal: z.number().int().positive().nullish(),
+  yearlyGoal: z.number().int().positive().nullish(),
   isExpanded: z.boolean().default(true),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -98,6 +109,10 @@ export const UpdateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
   lastIncrementAmount: z.number().int().optional(),
   incrementStep: z.number().int().positive().optional(),
+  dailyGoal: z.number().int().positive().nullable().optional(),
+  weeklyGoal: z.number().int().positive().nullable().optional(),
+  monthlyGoal: z.number().int().positive().nullable().optional(),
+  yearlyGoal: z.number().int().positive().nullable().optional(),
   isExpanded: z.boolean().optional(),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -139,6 +154,10 @@ export const LosslessExportCounterSchema = z.object({
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
   incrementStep: z.number().int().positive().optional(),
+  dailyGoal: z.number().int().positive().nullish(),
+  weeklyGoal: z.number().int().positive().nullish(),
+  monthlyGoal: z.number().int().positive().nullish(),
+  yearlyGoal: z.number().int().positive().nullish(),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0).default(0),
   logs: z.array(LosslessExportLogSchema)

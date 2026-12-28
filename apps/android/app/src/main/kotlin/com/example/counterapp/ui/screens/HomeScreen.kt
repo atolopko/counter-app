@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
@@ -73,6 +75,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -94,7 +97,9 @@ import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.adjustIncrementByStep
 import com.example.counterapp.ui.components.AccountMenuButton
 import com.example.counterapp.ui.components.NonProdEnvironmentBanner
+import com.example.counterapp.ui.computeGoalProgressPercent
 import com.example.counterapp.ui.parsePositiveStep
+import com.example.counterapp.ui.theme.GoalColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -260,6 +265,9 @@ fun HomeScreen(
                             CounterItem(
                                 counter = model.counter,
                                 addedToday = model.addedToday,
+                                addedThisWeek = model.addedThisWeek,
+                                addedThisMonth = model.addedThisMonth,
+                                addedThisYear = model.addedThisYear,
                                 latestLog = model.latestLog,
                                 onIncrement = { viewModel.incrementCounter(model.counter, it) },
                                 onAdjustIncrement = { newAmount, newStep ->
@@ -288,8 +296,16 @@ fun HomeScreen(
     if (showAddDialog) {
         AddEditCounterDialog(
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, amount, step ->
-                viewModel.addCounter(name, amount, step)
+            onConfirm = { name, amount, step, dailyGoal, weeklyGoal, monthlyGoal, yearlyGoal ->
+                viewModel.addCounter(
+                    name = name,
+                    amount = amount,
+                    incrementStep = step,
+                    dailyGoal = dailyGoal,
+                    weeklyGoal = weeklyGoal,
+                    monthlyGoal = monthlyGoal,
+                    yearlyGoal = yearlyGoal
+                )
                 showAddDialog = false
             }
         )
@@ -300,15 +316,24 @@ fun HomeScreen(
             initialName = editingCounter!!.name,
             initialAmount = editingCounter!!.lastIncrementAmount,
             initialStep = editingCounter!!.incrementStep,
+            initialDailyGoal = editingCounter!!.dailyGoal,
+            initialWeeklyGoal = editingCounter!!.weeklyGoal,
+            initialMonthlyGoal = editingCounter!!.monthlyGoal,
+            initialYearlyGoal = editingCounter!!.yearlyGoal,
             title = "Edit Counter",
             onDismiss = { editingCounter = null },
-            onConfirm = { name, amount, step ->
+            onConfirm = { name, amount, step, dailyGoal, weeklyGoal, monthlyGoal, yearlyGoal ->
                 viewModel.updateCounter(
                     editingCounter!!.copy(
                         name = name,
                         lastIncrementAmount = amount,
-                        incrementStep = step
-                    )
+                        incrementStep = step,
+                        dailyGoal = dailyGoal,
+                        weeklyGoal = weeklyGoal,
+                        monthlyGoal = monthlyGoal,
+                        yearlyGoal = yearlyGoal
+                    ),
+                    updateGoals = true
                 )
                 editingCounter = null
             },
@@ -413,10 +438,68 @@ fun AnimatedCounterText(
     }
 }
 
+private data class GoalProgressEntry(
+    val label: String,
+    val added: Int,
+    val goal: Int,
+    val color: Color
+)
+
+@Composable
+private fun CounterGoalsProgressSection(
+    entries: List<GoalProgressEntry>,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        entries.forEach { entry ->
+            val percent = computeGoalProgressPercent(entry.added, entry.goal)
+            val fraction = (entry.added.coerceAtLeast(0).toFloat() / entry.goal.toFloat())
+                .coerceIn(0f, 1f)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${entry.label}: $percent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = entry.color
+                    )
+                    Text(
+                        text = "${entry.added} / ${entry.goal}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = entry.color,
+                    trackColor = entry.color.copy(alpha = 0.2f)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun CounterItem(
     counter: CloudCounter,
     addedToday: Int,
+    addedThisWeek: Int = 0,
+    addedThisMonth: Int = 0,
+    addedThisYear: Int = 0,
     latestLog: CloudEventLog?,
     onIncrement: (Int) -> Unit,
     onAdjustIncrement: (newIncrementAmount: Int, newIncrementStep: Int) -> Unit,
@@ -548,6 +631,39 @@ fun CounterItem(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 12.dp)
                     )
+
+                    val goalEntries = remember(
+                        counter.dailyGoal,
+                        counter.weeklyGoal,
+                        counter.monthlyGoal,
+                        counter.yearlyGoal,
+                        addedToday,
+                        addedThisWeek,
+                        addedThisMonth,
+                        addedThisYear
+                    ) {
+                        buildList {
+                            counter.dailyGoal?.takeIf { it > 0 }?.let {
+                                add(GoalProgressEntry("Daily", addedToday, it, GoalColors.Daily))
+                            }
+                            counter.weeklyGoal?.takeIf { it > 0 }?.let {
+                                add(GoalProgressEntry("Weekly", addedThisWeek, it, GoalColors.Weekly))
+                            }
+                            counter.monthlyGoal?.takeIf { it > 0 }?.let {
+                                add(GoalProgressEntry("Monthly", addedThisMonth, it, GoalColors.Monthly))
+                            }
+                            counter.yearlyGoal?.takeIf { it > 0 }?.let {
+                                add(GoalProgressEntry("Yearly", addedThisYear, it, GoalColors.Yearly))
+                            }
+                        }
+                    }
+
+                    if (goalEntries.isNotEmpty()) {
+                        CounterGoalsProgressSection(
+                            entries = goalEntries,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -700,16 +816,38 @@ fun AddEditCounterDialog(
     initialName: String = "",
     initialAmount: Int = 10,
     initialStep: Int = 1,
+    initialDailyGoal: Int? = null,
+    initialWeeklyGoal: Int? = null,
+    initialMonthlyGoal: Int? = null,
+    initialYearlyGoal: Int? = null,
     title: String = "New Counter",
     onDismiss: () -> Unit,
-    onConfirm: (String, Int, Int) -> Unit,
+    onConfirm: (
+        name: String,
+        amount: Int,
+        step: Int,
+        dailyGoal: Int?,
+        weeklyGoal: Int?,
+        monthlyGoal: Int?,
+        yearlyGoal: Int?
+    ) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(initialName) }
     var amountText by remember { mutableStateOf(initialAmount.toString()) }
     var stepText by remember { mutableStateOf(initialStep.toString()) }
+    var dailyGoalText by remember { mutableStateOf(initialDailyGoal?.toString().orEmpty()) }
+    var weeklyGoalText by remember { mutableStateOf(initialWeeklyGoal?.toString().orEmpty()) }
+    var monthlyGoalText by remember { mutableStateOf(initialMonthlyGoal?.toString().orEmpty()) }
+    var yearlyGoalText by remember { mutableStateOf(initialYearlyGoal?.toString().orEmpty()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmName by remember { mutableStateOf("") }
+
+    val dailyGoalInvalid = dailyGoalText.isNotBlank() && parsePositiveStep(dailyGoalText) == null
+    val weeklyGoalInvalid = weeklyGoalText.isNotBlank() && parsePositiveStep(weeklyGoalText) == null
+    val monthlyGoalInvalid = monthlyGoalText.isNotBlank() && parsePositiveStep(monthlyGoalText) == null
+    val yearlyGoalInvalid = yearlyGoalText.isNotBlank() && parsePositiveStep(yearlyGoalText) == null
+    val hasInvalidGoal = dailyGoalInvalid || weeklyGoalInvalid || monthlyGoalInvalid || yearlyGoalInvalid
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -759,7 +897,10 @@ fun AddEditCounterDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TextField(
                     value = name,
                     onValueChange = { name = it },
@@ -781,11 +922,67 @@ fun AddEditCounterDialog(
                     singleLine = true
                 )
 
+                Text(
+                    text = "Goals",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+
+                TextField(
+                    value = dailyGoalText,
+                    onValueChange = { dailyGoalText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Daily Goal") },
+                    placeholder = { Text("Optional") },
+                    isError = dailyGoalInvalid,
+                    supportingText = if (dailyGoalInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                TextField(
+                    value = weeklyGoalText,
+                    onValueChange = { weeklyGoalText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Weekly Goal") },
+                    placeholder = { Text("Optional") },
+                    isError = weeklyGoalInvalid,
+                    supportingText = if (weeklyGoalInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                TextField(
+                    value = monthlyGoalText,
+                    onValueChange = { monthlyGoalText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Monthly Goal") },
+                    placeholder = { Text("Optional") },
+                    isError = monthlyGoalInvalid,
+                    supportingText = if (monthlyGoalInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                TextField(
+                    value = yearlyGoalText,
+                    onValueChange = { yearlyGoalText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Yearly Goal") },
+                    placeholder = { Text("Optional") },
+                    isError = yearlyGoalInvalid,
+                    supportingText = if (yearlyGoalInvalid) {
+                        { Text("Must be greater than 0") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+
                 if (onDelete != null) {
                     TextButton(
                         onClick = { showDeleteConfirm = true },
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.padding(top = 16.dp)
+                        modifier = Modifier.padding(top = 12.dp)
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -795,11 +992,18 @@ fun AddEditCounterDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val amount = parsePositiveStep(amountText) ?: initialAmount.coerceAtLeast(1)
-                val step = parsePositiveStep(stepText) ?: initialStep.coerceAtLeast(1)
-                onConfirm(name, amount, step)
-            }) {
+            Button(
+                enabled = !hasInvalidGoal,
+                onClick = {
+                    val amount = parsePositiveStep(amountText) ?: initialAmount.coerceAtLeast(1)
+                    val step = parsePositiveStep(stepText) ?: initialStep.coerceAtLeast(1)
+                    val dailyGoal = if (dailyGoalText.isBlank()) null else parsePositiveStep(dailyGoalText)
+                    val weeklyGoal = if (weeklyGoalText.isBlank()) null else parsePositiveStep(weeklyGoalText)
+                    val monthlyGoal = if (monthlyGoalText.isBlank()) null else parsePositiveStep(monthlyGoalText)
+                    val yearlyGoal = if (yearlyGoalText.isBlank()) null else parsePositiveStep(yearlyGoalText)
+                    onConfirm(name, amount, step, dailyGoal, weeklyGoal, monthlyGoal, yearlyGoal)
+                }
+            ) {
                 Text("Save")
             }
         },

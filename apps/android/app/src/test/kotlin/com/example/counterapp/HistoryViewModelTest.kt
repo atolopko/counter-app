@@ -9,7 +9,10 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.ui.HistoryRange
 import com.example.counterapp.ui.HistoryViewModel
+import com.example.counterapp.ui.buildGoalLines
+import com.example.counterapp.ui.components.ChartGoalLine
 import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.theme.GoalColors
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
@@ -349,6 +352,60 @@ class HistoryViewModelTest {
         pointsJob.cancel()
     }
 
+    @Test
+    fun goalLinesMapsConfiguredGoalsWithStableGoalColorsAndOmitsNulls() = runTest(testDispatcher) {
+        assertTrue(buildGoalLines(null).isEmpty())
+        assertTrue(buildGoalLines(CloudCounter(id = "c-empty", name = "No Goals")).isEmpty())
+
+        fakeRepo.counter = CloudCounter(
+            id = "c-1",
+            name = "Pullups",
+            currentCount = 35,
+            dailyGoal = 25,
+            weeklyGoal = null,
+            monthlyGoal = 500,
+            yearlyGoal = 5000
+        )
+
+        val viewModel = HistoryViewModel(
+            repository = fakeRepo,
+            counterId = "c-1",
+            zoneId = zone,
+            todayProvider = { today }
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                ChartGoalLine(label = "Daily", value = 25, color = GoalColors.Daily),
+                ChartGoalLine(label = "Monthly", value = 500, color = GoalColors.Monthly),
+                ChartGoalLine(label = "Yearly", value = 5000, color = GoalColors.Yearly)
+            ),
+            viewModel.goalLines.value
+        )
+
+        // All 4 goals configured preserve order and fixed GoalColors
+        val allFour = buildGoalLines(
+            CloudCounter(
+                id = "c-all",
+                name = "All",
+                dailyGoal = 10,
+                weeklyGoal = 70,
+                monthlyGoal = 300,
+                yearlyGoal = 3650
+            )
+        )
+        assertEquals(
+            listOf(
+                ChartGoalLine("Daily", 10, GoalColors.Daily),
+                ChartGoalLine("Weekly", 70, GoalColors.Weekly),
+                ChartGoalLine("Monthly", 300, GoalColors.Monthly),
+                ChartGoalLine("Yearly", 3650, GoalColors.Yearly)
+            ),
+            allFour
+        )
+    }
+
     private class FakeHistoryRepository : CloudCounterRepository(
         apiClient = CounterApiClient(configProvider = { ServerConfig() })
     ) {
@@ -356,7 +413,13 @@ class HistoryViewModelTest {
         var logs = mutableListOf<CloudEventLog>()
         var fetchError: Exception? = null
 
-        override suspend fun getCounter(counterId: String, dayStartMs: Long?): CloudCounterSummary {
+        override suspend fun getCounter(
+            counterId: String,
+            dayStartMs: Long?,
+            weekStartMs: Long?,
+            monthStartMs: Long?,
+            yearStartMs: Long?
+        ): CloudCounterSummary {
             fetchError?.let { throw it }
             return CloudCounterSummary(counter = counter)
         }

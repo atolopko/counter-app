@@ -56,7 +56,7 @@ flowchart LR
 
 ## 2. PostgreSQL 16 Schema
 
-Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql) and [apps/api/sql/0002_drop_client_migrations.sql](../apps/api/sql/0002_drop_client_migrations.sql).
+Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql), [apps/api/sql/0002_drop_client_migrations.sql](../apps/api/sql/0002_drop_client_migrations.sql), [apps/api/sql/0003_add_increment_step.sql](../apps/api/sql/0003_add_increment_step.sql), and [apps/api/sql/0004_add_counter_goals.sql](../apps/api/sql/0004_add_counter_goals.sql).
 
 ### `users`
 Stores the invite-only Google Sign-In allowlist and admin flag.
@@ -85,6 +85,10 @@ Stores each user's counters. Strictly owned by `user_id`.
 | `current_count` | `INT` | `NOT NULL DEFAULT 0` | Cached total, transactionally synchronized with `event_logs` |
 | `last_increment_amount` | `INT` | `NOT NULL DEFAULT 10 CHECK (last_increment_amount > 0)` | Current/default increment amount applied by the main increment button |
 | `increment_step` | `INT` | `NOT NULL DEFAULT 1 CHECK (increment_step > 0)` | Step amount used by the `Step -` / `Step +` controls to adjust `last_increment_amount` |
+| `daily_goal` | `INT` | `CHECK (daily_goal IS NULL OR daily_goal > 0)` | Optional positive daily target |
+| `weekly_goal` | `INT` | `CHECK (weekly_goal IS NULL OR weekly_goal > 0)` | Optional positive rolling 7-day target |
+| `monthly_goal` | `INT` | `CHECK (monthly_goal IS NULL OR monthly_goal > 0)` | Optional positive calendar-month target |
+| `yearly_goal` | `INT` | `CHECK (yearly_goal IS NULL OR yearly_goal > 0)` | Optional positive calendar-year target |
 | `is_expanded` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | UI card expand/collapse state |
 | `sort_order` | `INT` | `NOT NULL DEFAULT 0` | Display ordering |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | |
@@ -155,10 +159,10 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/counters?dayStartMs=<ms>` | Authenticated | Lists caller's counters with `addedToday` and `latestLog`. |
-| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `incrementStep`, `isExpanded`, `sortOrder`). Returns `201`. |
-| `GET` | `/api/v1/counters/:id?dayStartMs=<ms>` | Authenticated | Returns a single counter summary owned by caller (`404` otherwise). |
-| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `incrementStep`, `isExpanded`, or `sortOrder`. |
+| `GET` | `/api/v1/counters?dayStartMs=<ms>&weekStartMs=<ms>&monthStartMs=<ms>&yearStartMs=<ms>` | Authenticated | Lists caller's counters with `addedToday`, `addedThisWeek`, `addedThisMonth`, `addedThisYear`, and `latestLog` (all 4 boundary query parameters are optional and default to UTC day/7-day/month/year starts). |
+| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `incrementStep`, optional `dailyGoal`, `weeklyGoal`, `monthlyGoal`, `yearlyGoal`, `isExpanded`, `sortOrder`). Returns `201`. |
+| `GET` | `/api/v1/counters/:id?dayStartMs=<ms>&weekStartMs=<ms>&monthStartMs=<ms>&yearStartMs=<ms>` | Authenticated | Returns a single counter summary owned by caller (`404` otherwise), including period totals and configured goals. |
+| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `incrementStep`, `dailyGoal`, `weeklyGoal`, `monthlyGoal`, `yearlyGoal`, `isExpanded`, or `sortOrder`. Omitting a goal leaves it unchanged; passing explicit `null` clears it; values `<= 0` fail with `400 VALIDATION_ERROR`. |
 | `DELETE` | `/api/v1/counters/:id` | Authenticated | Deletes counter and cascades its `event_logs`. Returns `204`. |
 | `POST` | `/api/v1/counters/:id/increment` | Authenticated | Atomically adds an event log (`amount`, optional `timestampMs`, optional `Idempotency-Key` / `idempotencyKey` / `clientEventId`) and updates `current_count`. |
 | `POST` | `/api/v1/counters/:id/undo` | Authenticated | Removes the latest event log by `(occurred_at DESC, seq DESC)` and recalculates `current_count`. |

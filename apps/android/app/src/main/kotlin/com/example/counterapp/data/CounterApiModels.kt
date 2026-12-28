@@ -67,6 +67,10 @@ data class CounterDto(
     val currentCount: Int,
     val lastIncrementAmount: Int,
     val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int,
     val createdAt: String,
@@ -81,11 +85,18 @@ data class CounterSummaryDto(
     val currentCount: Int,
     val lastIncrementAmount: Int,
     val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int,
     val createdAt: String,
     val updatedAt: String,
     val addedToday: Int = 0,
+    val addedThisWeek: Int = 0,
+    val addedThisMonth: Int = 0,
+    val addedThisYear: Int = 0,
     val latestLog: EventLogDto? = null
 )
 
@@ -104,17 +115,35 @@ data class CreateCounterRequestDto(
     val name: String,
     val lastIncrementAmount: Int = 10,
     val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean = true,
     val sortOrder: Int? = null
 )
 
-@Serializable
+/**
+ * Tri-state wrapper for nullable PATCH fields so clients can distinguish:
+ * - [Unchanged]: omit the key from the JSON payload
+ * - [Set]`(null)`: emit explicit JSON `null` to clear the field
+ * - [Set]`(value)`: emit the non-null value
+ */
+sealed interface PatchField<out T> {
+    data object Unchanged : PatchField<Nothing>
+    data class Set<T>(val value: T) : PatchField<T>
+}
+
 data class UpdateCounterRequestDto(
     val name: String? = null,
     val lastIncrementAmount: Int? = null,
     val incrementStep: Int? = null,
     val isExpanded: Boolean? = null,
-    val sortOrder: Int? = null
+    val sortOrder: Int? = null,
+    val dailyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val weeklyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val monthlyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val yearlyGoal: PatchField<Int?> = PatchField.Unchanged
 )
 
 @Serializable
@@ -181,6 +210,10 @@ data class LosslessExportCounterDto(
     val currentCount: Int,
     val lastIncrementAmount: Int,
     val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int = 0,
     val logs: List<LosslessExportLogDto>

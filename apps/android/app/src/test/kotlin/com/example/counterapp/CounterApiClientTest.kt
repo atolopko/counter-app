@@ -4,6 +4,7 @@ import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.ApiClientException
 import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.CreateCounterRequestDto
+import com.example.counterapp.data.PatchField
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.UpdateCounterRequestDto
 import com.example.counterapp.data.UpdateEventLogRequestDto
@@ -288,6 +289,101 @@ class CounterApiClientTest {
         assertFalse(bodies[1].contains("incrementStep"))
     }
 
+    @Test
+    fun serializesTriStateGoalPatchFieldsAndPeriodQueryParameters() = runTest(testDispatcher) {
+        val capturedPatchBodies = mutableListOf<String>()
+        var capturedListQuery: String? = null
+        var capturedSingleQuery: String? = null
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "GET" && path == "/api/v1/counters" -> {
+                        capturedListQuery = req.url.query
+                        jsonResponse(chain, 200, """{"counters":[$SAMPLE_GOALS_SUMMARY_JSON]}""")
+                    }
+                    req.method == "GET" && path == "/api/v1/counters/c1111111-1111-4111-8111-111111111111" -> {
+                        capturedSingleQuery = req.url.query
+                        jsonResponse(chain, 200, SAMPLE_GOALS_SUMMARY_JSON)
+                    }
+                    req.method == "PATCH" && path == "/api/v1/counters/c1111111-1111-4111-8111-111111111111" -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        capturedPatchBodies += buf.readUtf8()
+                        jsonResponse(chain, 200, SAMPLE_GOALS_COUNTER_JSON)
+                    }
+                    else -> jsonResponse(chain, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                }
+            }
+            .build()
+
+        val client = CounterApiClient(
+            configProvider = { ServerConfig(baseUrl = ServerConfig.DEFAULT_LOCAL_URL, authMode = AndroidAuthMode.DEV) },
+            http = mockHttp,
+            ioDispatcher = testDispatcher
+        )
+
+        // 1. Verify all 4 period query params on listCounters and getCounter + deserialization
+        val listed = client.listCounters(
+            dayStartMs = 1_700_000_000_000L,
+            weekStartMs = 1_699_481_600_000L,
+            monthStartMs = 1_698_796_800_000L,
+            yearStartMs = 1_672_531_200_000L
+        )
+        assertEquals(
+            "dayStartMs=1700000000000&weekStartMs=1699481600000&monthStartMs=1698796800000&yearStartMs=1672531200000",
+            capturedListQuery
+        )
+        assertEquals(1, listed.size)
+        assertEquals(50, listed[0].dailyGoal)
+        assertEquals(300, listed[0].weeklyGoal)
+        assertNull(listed[0].monthlyGoal)
+        assertEquals(10000, listed[0].yearlyGoal)
+        assertEquals(10, listed[0].addedToday)
+        assertEquals(45, listed[0].addedThisWeek)
+        assertEquals(120, listed[0].addedThisMonth)
+        assertEquals(950, listed[0].addedThisYear)
+
+        val single = client.getCounter(
+            id = "c1111111-1111-4111-8111-111111111111",
+            dayStartMs = 100L,
+            weekStartMs = 90L,
+            monthStartMs = 80L,
+            yearStartMs = 70L
+        )
+        assertEquals("dayStartMs=100&weekStartMs=90&monthStartMs=80&yearStartMs=70", capturedSingleQuery)
+        assertEquals(45, single.addedThisWeek)
+        assertEquals(120, single.addedThisMonth)
+        assertEquals(950, single.addedThisYear)
+
+        // 2. Tri-state PATCH: Set(50) emits 50, Set(null) emits explicit null, Unchanged omits key
+        client.updateCounter(
+            id = "c1111111-1111-4111-8111-111111111111",
+            request = UpdateCounterRequestDto(
+                name = "Pushups",
+                dailyGoal = PatchField.Set(50),
+                weeklyGoal = PatchField.Set(null),
+                monthlyGoal = PatchField.Unchanged,
+                yearlyGoal = PatchField.Set(10000)
+            )
+        )
+        val body1 = capturedPatchBodies[0]
+        assertTrue("Expected dailyGoal:50 in $body1", body1.contains("\"dailyGoal\":50"))
+        assertTrue("Expected explicit weeklyGoal:null in $body1", body1.contains("\"weeklyGoal\":null"))
+        assertFalse("Expected unchanged monthlyGoal to be omitted in $body1", body1.contains("monthlyGoal"))
+        assertTrue("Expected yearlyGoal:10000 in $body1", body1.contains("\"yearlyGoal\":10000"))
+
+        // 3. Updating only isExpanded omits all 4 goal keys
+        client.updateCounter(
+            id = "c1111111-1111-4111-8111-111111111111",
+            request = UpdateCounterRequestDto(isExpanded = false)
+        )
+        val body2 = capturedPatchBodies[1]
+        assertEquals("{\"isExpanded\":false}", body2)
+    }
+
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
@@ -345,6 +441,49 @@ class CounterApiClientTest {
               "createdAt": "2026-01-01T00:00:00.000Z",
               "updatedAt": "2026-01-01T00:00:00.000Z",
               "addedToday": 10,
+              "latestLog": $SAMPLE_LOG_JSON
+            }
+        """.trimIndent()
+
+        private val SAMPLE_GOALS_COUNTER_JSON = """
+            {
+              "id": "c1111111-1111-4111-8111-111111111111",
+              "userId": "u1111111-1111-4111-8111-111111111111",
+              "name": "Pushups",
+              "currentCount": 25,
+              "lastIncrementAmount": 10,
+              "incrementStep": 5,
+              "dailyGoal": 50,
+              "weeklyGoal": 300,
+              "monthlyGoal": null,
+              "yearlyGoal": 10000,
+              "isExpanded": true,
+              "sortOrder": 0,
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "updatedAt": "2026-01-01T00:00:00.000Z"
+            }
+        """.trimIndent()
+
+        private val SAMPLE_GOALS_SUMMARY_JSON = """
+            {
+              "id": "c1111111-1111-4111-8111-111111111111",
+              "userId": "u1111111-1111-4111-8111-111111111111",
+              "name": "Pushups",
+              "currentCount": 25,
+              "lastIncrementAmount": 10,
+              "incrementStep": 5,
+              "dailyGoal": 50,
+              "weeklyGoal": 300,
+              "monthlyGoal": null,
+              "yearlyGoal": 10000,
+              "isExpanded": true,
+              "sortOrder": 0,
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "updatedAt": "2026-01-01T00:00:00.000Z",
+              "addedToday": 10,
+              "addedThisWeek": 45,
+              "addedThisMonth": 120,
+              "addedThisYear": 950,
               "latestLog": $SAMPLE_LOG_JSON
             }
         """.trimIndent()
