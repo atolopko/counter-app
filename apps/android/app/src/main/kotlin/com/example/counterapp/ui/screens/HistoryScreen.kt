@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -47,7 +49,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +89,7 @@ fun HistoryScreen(
     val errorMessage by viewModel.errorMessage.collectAsState()
     val windowAggregation by viewModel.windowAggregation.collectAsState()
     val selectedRange by viewModel.selectedRange.collectAsState()
+    val canGoNext by viewModel.canGoNext.collectAsState()
     var editingLog by remember { mutableStateOf<CloudEventLog?>(null) }
 
     val buckets = windowAggregation.buckets
@@ -157,6 +162,38 @@ fun HistoryScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { viewModel.previousWindow() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous period"
+                        )
+                    }
+                    Text(
+                        text = windowAggregation.window.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.nextWindow() },
+                        enabled = canGoNext
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next period"
+                        )
+                    }
+                }
+
                 if (buckets.isNotEmpty()) {
                     val xAxisValueFormatter = remember(buckets) {
                         AxisValueFormatter<AxisPosition.Horizontal.Bottom> { value, _ ->
@@ -185,7 +222,7 @@ fun HistoryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(250.dp)
-                            .padding(top = 16.dp),
+                            .padding(top = 8.dp),
                         chart = columnChart(
                             columns = listOf(
                                 lineComponent(

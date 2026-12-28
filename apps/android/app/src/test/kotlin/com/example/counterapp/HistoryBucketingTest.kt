@@ -54,7 +54,7 @@ class HistoryBucketingTest {
         val day = computeHistoryWindow(HistoryRange.DAY, today, zoneId = nyZone, locale = usLocale)
         assertEquals(LocalDate.of(2026, 12, 28), day.startDate)
         assertEquals(LocalDate.of(2026, 12, 28), day.endDate)
-        assertEquals("Mon, Dec 28, 2026", day.label)
+        assertEquals("Today · Dec 28, 2026", day.label)
 
         val week = computeHistoryWindow(HistoryRange.WEEK, today, zoneId = nyZone, locale = usLocale)
         assertEquals(LocalDate.of(2026, 12, 22), week.startDate)
@@ -402,5 +402,156 @@ class HistoryBucketingTest {
             assertFalse("Grouped periodLabel must never contain time-of-day", row.periodLabel.contains(":"))
         }
         assertTrue(agg.groupedLogRows.all { it.entryCount > 0 })
+    }
+
+    @Test
+    fun windowLabels_sameYearAndCrossYearAcrossAllRanges() {
+        // Same-year scrolled labels
+        val dec28 = LocalDate.of(2026, 12, 28)
+        assertEquals(
+            "Today · Dec 28, 2026",
+            computeHistoryWindow(HistoryRange.DAY, dec28, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Yesterday · Dec 27, 2026",
+            computeHistoryWindow(HistoryRange.DAY, dec28, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Fri, Dec 25, 2026",
+            computeHistoryWindow(HistoryRange.DAY, dec28, windowOffset = -3, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Dec 15 – Dec 21, 2026",
+            computeHistoryWindow(HistoryRange.WEEK, dec28, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Nov 3 – Nov 30, 2026",
+            computeHistoryWindow(HistoryRange.FOUR_WEEKS, dec28, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Jun 29 – Sep 28, 2026",
+            computeHistoryWindow(HistoryRange.QUARTER, dec28, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Jan – Dec 2025",
+            computeHistoryWindow(HistoryRange.YEAR, dec28, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+
+        // Cross-year labels
+        val jan3 = LocalDate.of(2026, 1, 3)
+        assertEquals(
+            "Today · Jan 3, 2026",
+            computeHistoryWindow(HistoryRange.DAY, jan3, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Yesterday · Dec 31, 2025",
+            computeHistoryWindow(HistoryRange.DAY, LocalDate.of(2026, 1, 1), windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Wed, Dec 31, 2025",
+            computeHistoryWindow(HistoryRange.DAY, jan3, windowOffset = -3, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Dec 28, 2025 – Jan 3, 2026",
+            computeHistoryWindow(HistoryRange.WEEK, jan3, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Dec 21 – Dec 27, 2025",
+            computeHistoryWindow(HistoryRange.WEEK, jan3, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Dec 7, 2025 – Jan 3, 2026",
+            computeHistoryWindow(HistoryRange.FOUR_WEEKS, jan3, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Oct 4, 2025 – Jan 3, 2026",
+            computeHistoryWindow(HistoryRange.QUARTER, jan3, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Feb 2025 – Jan 2026",
+            computeHistoryWindow(HistoryRange.YEAR, jan3, windowOffset = 0, zoneId = nyZone, locale = usLocale).label
+        )
+        assertEquals(
+            "Feb 2024 – Jan 2025",
+            computeHistoryWindow(HistoryRange.YEAR, jan3, windowOffset = -1, zoneId = nyZone, locale = usLocale).label
+        )
+    }
+
+    @Test
+    fun leapYearBoundaries_stayContiguousAndFormatLabelsCleanly() {
+        // Stepping back across Feb 29, 2024
+        val mar1Leap = LocalDate.of(2024, 3, 1)
+        val dayPrev = computeHistoryWindow(HistoryRange.DAY, mar1Leap, windowOffset = -1, zoneId = nyZone, locale = usLocale)
+        assertEquals(LocalDate.of(2024, 2, 29), dayPrev.startDate)
+        assertEquals("Yesterday · Feb 29, 2024", dayPrev.label)
+
+        val weekLeap = computeHistoryWindow(HistoryRange.WEEK, mar1Leap, windowOffset = 0, zoneId = nyZone, locale = usLocale)
+        assertEquals(LocalDate.of(2024, 2, 24), weekLeap.startDate)
+        assertEquals("Feb 24 – Mar 1, 2024", weekLeap.label)
+
+        val fourWeeksLeap = computeHistoryWindow(HistoryRange.FOUR_WEEKS, mar1Leap, windowOffset = 0, zoneId = nyZone, locale = usLocale)
+        assertEquals(LocalDate.of(2024, 2, 3), fourWeeksLeap.startDate)
+        assertEquals("Feb 3 – Mar 1, 2024", fourWeeksLeap.label)
+
+        // Quarter ending May 31, 2024 stepping back lands cleanly on Feb 29, 2024
+        val may31Leap = LocalDate.of(2024, 5, 31)
+        val q0 = computeHistoryWindow(HistoryRange.QUARTER, may31Leap, windowOffset = 0, zoneId = nyZone, locale = usLocale)
+        val qPrev = computeHistoryWindow(HistoryRange.QUARTER, may31Leap, windowOffset = -1, zoneId = nyZone, locale = usLocale)
+        assertEquals(LocalDate.of(2024, 3, 1), q0.startDate)
+        assertEquals(LocalDate.of(2024, 5, 31), q0.endDate)
+        assertEquals("Mar 1 – May 31, 2024", q0.label)
+        assertEquals(LocalDate.of(2023, 12, 1), qPrev.startDate)
+        assertEquals(LocalDate.of(2024, 2, 29), qPrev.endDate)
+        assertEquals("Dec 1, 2023 – Feb 29, 2024", qPrev.label)
+        assertEquals(q0.startDate, qPrev.endDate.plusDays(1))
+
+        // Year stepping back from Feb 15, 2025 ends on leap day Feb 29, 2024
+        val feb15AfterLeap = LocalDate.of(2025, 2, 15)
+        val y0 = computeHistoryWindow(HistoryRange.YEAR, feb15AfterLeap, windowOffset = 0, zoneId = nyZone, locale = usLocale)
+        val yPrev = computeHistoryWindow(HistoryRange.YEAR, feb15AfterLeap, windowOffset = -1, zoneId = nyZone, locale = usLocale)
+        assertEquals(LocalDate.of(2024, 3, 1), y0.startDate)
+        assertEquals(LocalDate.of(2023, 3, 1), yPrev.startDate)
+        assertEquals(LocalDate.of(2024, 2, 29), yPrev.endDate)
+        assertEquals("Mar 2023 – Feb 2024", yPrev.label)
+        assertEquals(y0.startDate, yPrev.endDate.plusDays(1))
+        assertEquals(12, aggregateHistoryWindow(emptyList(), yPrev, zoneId = nyZone, locale = usLocale).buckets.size)
+    }
+
+    @Test
+    fun dstTransitions_withNegativeOffsetsRemainContiguousAndAccurate() {
+        // Spring forward (2026-03-08 in America/New_York) reached via negative offset
+        val twoDaysAfterSpring = LocalDate.of(2026, 3, 10)
+        val springWindow = computeHistoryWindow(
+            HistoryRange.DAY,
+            today = twoDaysAfterSpring,
+            windowOffset = -2,
+            zoneId = nyZone,
+            locale = usLocale
+        )
+        assertEquals(LocalDate.of(2026, 3, 8), springWindow.startDate)
+        assertEquals("Sun, Mar 8, 2026", springWindow.label)
+        assertEquals(23L * 3_600_000L, springWindow.endExclusiveMs - springWindow.startMs)
+        assertEquals(23, aggregateHistoryWindow(emptyList(), springWindow, zoneId = nyZone, locale = usLocale).buckets.size)
+
+        // Fall back (2026-11-01 in America/New_York) reached via negative offset
+        val twoDaysAfterFall = LocalDate.of(2026, 11, 3)
+        val fallWindow = computeHistoryWindow(
+            HistoryRange.DAY,
+            today = twoDaysAfterFall,
+            windowOffset = -2,
+            zoneId = nyZone,
+            locale = usLocale
+        )
+        assertEquals(LocalDate.of(2026, 11, 1), fallWindow.startDate)
+        assertEquals("Sun, Nov 1, 2026", fallWindow.label)
+        assertEquals(25L * 3_600_000L, fallWindow.endExclusiveMs - fallWindow.startMs)
+        assertEquals(25, aggregateHistoryWindow(emptyList(), fallWindow, zoneId = nyZone, locale = usLocale).buckets.size)
+
+        // Week window stepping across spring forward DST boundary stays contiguous in epoch millis
+        val weekAfterDst = computeHistoryWindow(HistoryRange.WEEK, LocalDate.of(2026, 3, 14), windowOffset = 0, zoneId = nyZone, locale = usLocale)
+        val weekBeforeDst = computeHistoryWindow(HistoryRange.WEEK, LocalDate.of(2026, 3, 14), windowOffset = -1, zoneId = nyZone, locale = usLocale)
+        assertEquals(weekAfterDst.startMs, weekBeforeDst.endExclusiveMs)
+        assertEquals("Mar 8 – Mar 14, 2026", weekAfterDst.label)
+        assertEquals("Mar 1 – Mar 7, 2026", weekBeforeDst.label)
     }
 }
