@@ -3,6 +3,7 @@
 ## Client Parity (Android & Web)
 
 - **Keep Android (`apps/android/`) and Web (`apps/web/`) functionally equivalent.** Both clients must support the same user-facing features, workflows, validation rules, goal progress semantics and `GoalColors`, History bucketing/charting math (`Added` anchored at `minY = 0`, `Total` anchored at `minY = openingCount`, goal reference lines), lossless JSON backup/restore (`schemaVersion: 1`), offline/optimistic increment behavior, and admin allowlist management.
+- **Keep the Web app mobile-friendly and responsive.** All views, modals, forms, counter cards, and charts must adapt cleanly to narrow mobile viewports as well as desktop screens—with touch-friendly targets, appropriate mobile keyboard hints (`inputMode`), and no horizontal overflow.
 - Whenever a user-facing feature, behavioral change, or polish fix is made on one client, apply the equivalent change to the other client in the same release (or create a linked parity issue in the same milestone so neither client drifts).
 - Treat `packages/shared/` (`@counter-app/shared`) and the Fastify API (`apps/api/`) as the single source of truth for DTOs, validation schemas, and server contracts.
 
