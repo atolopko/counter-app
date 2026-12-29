@@ -1,163 +1,11 @@
-import crypto from 'node:crypto';
-import type {
-  BulkMigrationRequest,
-  BulkMigrationResponseDto,
-  CounterDto,
-  LosslessExportPayload
-} from '@counter-app/shared';
+import type { CounterDto, LosslessExportPayload } from '@counter-app/shared';
 import type { DbClient } from '../db/client.js';
-import { AppError } from '../plugins/errorHandler.js';
 import {
   type CounterRow,
   type EventLogRow,
   mapCounterRow,
   toEpochMs
 } from './counterService.js';
-
-interface ClientMigrationRow extends Record<string, unknown> {
-  id: string;
-  user_id: string;
-  client_migration_id: string;
-  source_app_version: string | null;
-  counters_imported: number;
-  events_imported: number;
-  payload_sha256: string;
-  created_at: string | Date;
-}
-
-export async function importBulkMigration(
-  db: DbClient,
-  userId: string,
-  input: BulkMigrationRequest,
-  idempotencyKeyHeader?: string
-): Promise<{ statusCode: number; body: BulkMigrationResponseDto }> {
-  const clientMigrationId =
-    input.clientMigrationId?.trim() ||
-    idempotencyKeyHeader?.trim() ||
-    input.sourceDeviceId?.trim();
-
-  if (!clientMigrationId) {
-    throw new AppError(
-      400,
-      'VALIDATION_ERROR',
-      'clientMigrationId (or Idempotency-Key header) is required for bulk migration'
-    );
-  }
-
-  const payloadSha256 = crypto
-    .createHash('sha256')
-    .update(JSON.stringify(input))
-    .digest('hex');
-
-  return db.transaction(async (tx) => {
-    // Check if this migration was already imported for this user
-    const existingRes = await tx.query<ClientMigrationRow>(
-      `SELECT id, user_id, client_migration_id, source_app_version, counters_imported, events_imported, payload_sha256, created_at
-       FROM client_migrations
-       WHERE user_id = $1 AND client_migration_id = $2`,
-      [userId, clientMigrationId]
-    );
-
-    const existing = existingRes.rows[0];
-    if (existing) {
-      const userCountersRes = await tx.query<CounterRow>(
-        `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
-         FROM counters
-         WHERE user_id = $1
-         ORDER BY sort_order ASC, created_at ASC`,
-        [userId]
-      );
-      return {
-        statusCode: 200,
-        body: {
-          idempotentReplay: true,
-          clientMigrationId,
-          countersImported: Number(existing.counters_imported),
-          eventsImported: Number(existing.events_imported),
-          payloadSha256: existing.payload_sha256,
-          migratedCounters: Number(existing.counters_imported),
-          skippedCounters: 0,
-          migratedLogs: Number(existing.events_imported),
-          skippedLogs: 0,
-          counters: userCountersRes.rows.map(mapCounterRow)
-        }
-      };
-    }
-
-    const createdCounters: CounterDto[] = [];
-    let eventsImported = 0;
-
-    for (const cInput of input.counters) {
-      const lastInc = cInput.lastIncrementAmount > 0 ? cInput.lastIncrementAmount : 10;
-
-      // Preserve exact input order for ties on identical millisecond timestamps
-      const orderedLogs = cInput.logs
-        .map((log, idx) => ({ log, idx }))
-        .sort((a, b) => a.log.timestampMs - b.log.timestampMs || a.idx - b.idx);
-
-      let runningCount = 0;
-      const computedLogs = orderedLogs.map(({ log }) => {
-        runningCount += log.amountChanged;
-        return {
-          occurredAtIso: new Date(log.timestampMs).toISOString(),
-          amountChanged: log.amountChanged,
-          resultingCount: runningCount
-        };
-      });
-
-      const finalCount =
-        computedLogs.length > 0 ? runningCount : (cInput.currentCount ?? 0);
-
-      const counterRes = await tx.query<CounterRow>(
-        `INSERT INTO counters (user_id, name, current_count, last_increment_amount, is_expanded, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
-        [userId, cInput.name, finalCount, lastInc, cInput.isExpanded, cInput.sortOrder]
-      );
-      const created = counterRes.rows[0];
-
-      for (const log of computedLogs) {
-        await tx.query(
-          `INSERT INTO event_logs (counter_id, user_id, occurred_at, amount_changed, resulting_count)
-           VALUES ($1, $2, $3::timestamptz, $4, $5)`,
-          [created.id, userId, log.occurredAtIso, log.amountChanged, log.resultingCount]
-        );
-        eventsImported += 1;
-      }
-
-      createdCounters.push(mapCounterRow(created));
-    }
-
-    await tx.query(
-      `INSERT INTO client_migrations (user_id, client_migration_id, source_app_version, counters_imported, events_imported, payload_sha256)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [
-        userId,
-        clientMigrationId,
-        input.sourceAppVersion ?? null,
-        createdCounters.length,
-        eventsImported,
-        payloadSha256
-      ]
-    );
-
-    return {
-      statusCode: 201,
-      body: {
-        idempotentReplay: false,
-        clientMigrationId,
-        countersImported: createdCounters.length,
-        eventsImported,
-        payloadSha256,
-        migratedCounters: createdCounters.length,
-        skippedCounters: 0,
-        migratedLogs: eventsImported,
-        skippedLogs: 0,
-        counters: createdCounters
-      }
-    };
-  });
-}
 
 export async function exportJson(
   db: DbClient,
@@ -166,7 +14,7 @@ export async function exportJson(
   const nowMs = Date.now();
   const [countersRes, logsRes] = await Promise.all([
     db.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT id, user_id, name, current_count, last_increment_amount, increment_step, daily_goal, weekly_goal, monthly_goal, yearly_goal, is_expanded, sort_order, created_at, updated_at
        FROM counters
        WHERE user_id = $1
        ORDER BY sort_order ASC, created_at ASC`,
@@ -199,6 +47,11 @@ export async function exportJson(
       name: c.name,
       currentCount: Number(c.current_count),
       lastIncrementAmount: Number(c.last_increment_amount),
+      incrementStep: Number(c.increment_step),
+      dailyGoal: c.daily_goal === null || c.daily_goal === undefined ? null : Number(c.daily_goal),
+      weeklyGoal: c.weekly_goal === null || c.weekly_goal === undefined ? null : Number(c.weekly_goal),
+      monthlyGoal: c.monthly_goal === null || c.monthly_goal === undefined ? null : Number(c.monthly_goal),
+      yearlyGoal: c.yearly_goal === null || c.yearly_goal === undefined ? null : Number(c.yearly_goal),
       isExpanded: Boolean(c.is_expanded),
       sortOrder: Number(c.sort_order),
       logs: (logsByCounter.get(c.id) ?? []).map((l) => ({
@@ -222,6 +75,8 @@ export async function importJson(
 
     for (const cInput of payload.counters) {
       const lastInc = cInput.lastIncrementAmount > 0 ? cInput.lastIncrementAmount : 10;
+      const incStep =
+        cInput.incrementStep !== undefined && cInput.incrementStep > 0 ? cInput.incrementStep : 1;
       const orderedLogs = [...cInput.logs].sort(
         (a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq
       );
@@ -239,10 +94,22 @@ export async function importJson(
       const finalCount = computedLogs.length > 0 ? runningCount : cInput.currentCount;
 
       const counterRes = await tx.query<CounterRow>(
-        `INSERT INTO counters (user_id, name, current_count, last_increment_amount, is_expanded, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
-        [userId, cInput.name, finalCount, lastInc, cInput.isExpanded, cInput.sortOrder]
+        `INSERT INTO counters (user_id, name, current_count, last_increment_amount, increment_step, daily_goal, weekly_goal, monthly_goal, yearly_goal, is_expanded, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING id, user_id, name, current_count, last_increment_amount, increment_step, daily_goal, weekly_goal, monthly_goal, yearly_goal, is_expanded, sort_order, created_at, updated_at`,
+        [
+          userId,
+          cInput.name,
+          finalCount,
+          lastInc,
+          incStep,
+          cInput.dailyGoal ?? null,
+          cInput.weeklyGoal ?? null,
+          cInput.monthlyGoal ?? null,
+          cInput.yearlyGoal ?? null,
+          cInput.isExpanded,
+          cInput.sortOrder
+        ]
       );
       const created = counterRes.rows[0];
 

@@ -6,37 +6,141 @@ import com.example.counterapp.data.ApiClientException
 import com.example.counterapp.data.CloudCounter
 import com.example.counterapp.data.CloudCounterRepository
 import com.example.counterapp.data.CloudEventLog
-import com.patrykandpatrick.vico.core.entry.ChartEntryModelProducer
-import com.patrykandpatrick.vico.core.entry.entryOf
-import java.time.Instant
+import com.example.counterapp.ui.components.ChartBucketPoint
+import com.example.counterapp.ui.components.ChartGoalLine
+import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.theme.GoalColors
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class HistoryRange {
-    LAST_7_DAYS, LAST_30_DAYS, YTD, ALL
-}
+fun buildGoalLines(
+    counter: CloudCounter?,
+    allLogs: List<CloudEventLog>,
+    window: HistoryWindow,
+    mode: ChartMode,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): List<ChartGoalLine> {
+    if (counter == null) return emptyList()
 
-data class DailyAggregation(
-    val date: LocalDate,
-    val added: Int,
-    val cumulative: Int
-)
+    return when (mode) {
+        ChartMode.DELTA -> buildList {
+            when (window.range) {
+                HistoryRange.DAY -> Unit
+                HistoryRange.WEEK -> counter.dailyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Daily", value = it, color = GoalColors.Daily, isPrimary = true))
+                }
+                HistoryRange.FOUR_WEEKS, HistoryRange.QUARTER -> counter.weeklyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Weekly", value = it, color = GoalColors.Weekly, isPrimary = true))
+                }
+                HistoryRange.YEAR -> counter.monthlyGoal?.takeIf { it > 0 }?.let {
+                    add(ChartGoalLine(label = "Monthly", value = it, color = GoalColors.Monthly, isPrimary = true))
+                }
+            }
+        }
+
+        ChartMode.CUMULATIVE -> {
+            val anchor = window.endDate
+            fun cumulativeThreshold(periodStartDate: LocalDate, goal: Int): Int {
+                val baseline = closingCountBefore(periodStartDate, allLogs, zoneId)
+                return (baseline.toLong() + goal.toLong())
+                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
+                    .toInt()
+            }
+
+            buildList {
+                fun addDaily(isPrimary: Boolean) {
+                    counter.dailyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Daily",
+                                value = cumulativeThreshold(anchor, goal),
+                                color = GoalColors.Daily,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addWeekly(isPrimary: Boolean) {
+                    counter.weeklyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Weekly",
+                                value = cumulativeThreshold(anchor.minusDays(6L), goal),
+                                color = GoalColors.Weekly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addMonthly(isPrimary: Boolean) {
+                    counter.monthlyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Monthly",
+                                value = cumulativeThreshold(anchor.withDayOfMonth(1), goal),
+                                color = GoalColors.Monthly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                fun addYearly(isPrimary: Boolean) {
+                    counter.yearlyGoal?.takeIf { it > 0 }?.let { goal ->
+                        add(
+                            ChartGoalLine(
+                                label = "Yearly",
+                                value = cumulativeThreshold(anchor.withDayOfYear(1), goal),
+                                color = GoalColors.Yearly,
+                                isPrimary = isPrimary
+                            )
+                        )
+                    }
+                }
+
+                when (window.range) {
+                    HistoryRange.DAY -> {
+                        addDaily(isPrimary = true)
+                        addWeekly(isPrimary = false)
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.WEEK -> {
+                        addWeekly(isPrimary = true)
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.FOUR_WEEKS, HistoryRange.QUARTER -> {
+                        addMonthly(isPrimary = false)
+                        addYearly(isPrimary = false)
+                    }
+                    HistoryRange.YEAR -> {
+                        addYearly(isPrimary = true)
+                    }
+                }
+            }
+        }
+    }
+}
 
 class HistoryViewModel(
     private val repository: CloudCounterRepository,
     private val counterId: String,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
-    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) },
+    private val beforeLoadFlush: suspend () -> Unit = {}
 ) : ViewModel() {
-
-    val modelProducer = ChartEntryModelProducer()
 
     private val _counter = MutableStateFlow<CloudCounter?>(null)
     val counter: StateFlow<CloudCounter?> = _counter.asStateFlow()
@@ -50,89 +154,82 @@ class HistoryViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    private val _selectedRange = MutableStateFlow(HistoryRange.LAST_7_DAYS)
+    private val _selectedRange = MutableStateFlow(HistoryRange.WEEK)
     val selectedRange: StateFlow<HistoryRange> = _selectedRange.asStateFlow()
 
-    val dailyStats: StateFlow<List<DailyAggregation>> = combine(_logs, _selectedRange) { allLogs, range ->
-        val today = todayProvider()
-        val sortedLogs = allLogs.sortedWith(compareBy({ it.timestamp }, { it.seq }, { it.id }))
+    private val _chartMode = MutableStateFlow(ChartMode.DELTA)
+    val chartMode: StateFlow<ChartMode> = _chartMode.asStateFlow()
 
-        val maxLogDate = if (sortedLogs.isEmpty()) {
-            today
-        } else {
-            Instant.ofEpochMilli(sortedLogs.maxOf { it.timestamp }).atZone(zoneId).toLocalDate()
-        }
+    private val _windowOffset = MutableStateFlow(0)
+    val windowOffset: StateFlow<Int> = _windowOffset.asStateFlow()
 
-        val endDate = if (maxLogDate.isAfter(today)) maxLogDate else today
+    val canGoNext: StateFlow<Boolean> = _windowOffset
+        .map { it < 0 }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false
+        )
 
-        val startDate = when (range) {
-            HistoryRange.LAST_7_DAYS -> today.minusDays(6)
-            HistoryRange.LAST_30_DAYS -> today.minusDays(29)
-            HistoryRange.YTD -> today.withDayOfYear(1)
-            HistoryRange.ALL -> {
-                if (sortedLogs.isEmpty()) {
-                    today
-                } else {
-                    Instant.ofEpochMilli(sortedLogs.minOf { it.timestamp })
-                        .atZone(zoneId)
-                        .toLocalDate()
-                }
-            }
-        }
+    val windowAggregation: StateFlow<HistoryWindowAggregation> = combine(
+        _logs,
+        _selectedRange,
+        _windowOffset
+    ) { allLogs, range, offset ->
+        val window = computeHistoryWindow(
+            range = range,
+            today = todayProvider(),
+            windowOffset = offset,
+            zoneId = zoneId
+        )
+        aggregateHistoryWindow(
+            allLogs = allLogs,
+            window = window,
+            zoneId = zoneId
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = aggregateHistoryWindow(
+            allLogs = emptyList(),
+            window = computeHistoryWindow(
+                range = HistoryRange.WEEK,
+                today = todayProvider(),
+                windowOffset = 0,
+                zoneId = zoneId
+            ),
+            zoneId = zoneId
+        )
+    )
 
-        val logsByDate = sortedLogs.groupBy {
-            Instant.ofEpochMilli(it.timestamp).atZone(zoneId).toLocalDate()
-        }
-        val dailySum = logsByDate.mapValues { (_, dayLogs) ->
-            dayLogs.sumOf { it.amountChanged }
-        }
-        val dailyClosingTotal = logsByDate.mapValues { (_, dayLogs) ->
-            dayLogs.last().resultingCount
-        }
+    val chartPoints: StateFlow<List<ChartBucketPoint>> = windowAggregation
+        .map { aggregation -> aggregation.toChartPoints() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = windowAggregation.value.toChartPoints()
+        )
 
-        val result = mutableListOf<DailyAggregation>()
-        var current = startDate
-        var lastTotal = 0
-
-        val beforeLogs = sortedLogs.filter {
-            Instant.ofEpochMilli(it.timestamp).atZone(zoneId).toLocalDate().isBefore(startDate)
-        }
-        if (beforeLogs.isNotEmpty()) {
-            lastTotal = beforeLogs.last().resultingCount
-        }
-
-        while (!current.isAfter(endDate)) {
-            val added = dailySum[current] ?: 0
-            val todayTotal = dailyClosingTotal[current] ?: lastTotal
-
-            result.add(
-                DailyAggregation(
-                    date = current,
-                    added = added,
-                    cumulative = todayTotal - added
-                )
-            )
-
-            lastTotal = todayTotal
-            current = current.plusDays(1)
-        }
-        result
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val goalLines: StateFlow<List<ChartGoalLine>> = combine(
+        _counter,
+        _logs,
+        windowAggregation,
+        _chartMode
+    ) { counter, allLogs, aggregation, mode ->
+        buildGoalLines(
+            counter = counter,
+            allLogs = allLogs,
+            window = aggregation.window,
+            mode = mode,
+            zoneId = zoneId
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
 
     init {
-        viewModelScope.launch {
-            dailyStats.collect { stats ->
-                if (stats.isNotEmpty()) {
-                    val cumulativeSeries = stats.mapIndexed { index, stat ->
-                        entryOf(index.toFloat(), stat.cumulative.toFloat())
-                    }
-                    val addedSeries = stats.mapIndexed { index, stat ->
-                        entryOf(index.toFloat(), stat.added.toFloat())
-                    }
-                    modelProducer.setEntries(listOf(cumulativeSeries, addedSeries))
-                }
-            }
-        }
         refresh()
     }
 
@@ -148,6 +245,13 @@ class HistoryViewModel(
         }
         _errorMessage.value = null
         try {
+            try {
+                beforeLoadFlush()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                // Best-effort flush before reading history from server.
+            }
             val summary = repository.getCounter(counterId)
             val fetchedLogs = repository.getLogsForCounter(counterId)
             _counter.value = summary.counter
@@ -167,6 +271,19 @@ class HistoryViewModel(
 
     fun setRange(range: HistoryRange) {
         _selectedRange.value = range
+        _windowOffset.value = 0
+    }
+
+    fun setChartMode(mode: ChartMode) {
+        _chartMode.value = mode
+    }
+
+    fun previousWindow() {
+        _windowOffset.value -= 1
+    }
+
+    fun nextWindow() {
+        _windowOffset.value = (_windowOffset.value + 1).coerceAtMost(0)
     }
 
     fun updateLog(logId: String, newAmount: Int, newTimestamp: Long) {
@@ -207,4 +324,13 @@ class HistoryViewModel(
         is ApiClientException -> e.message
         else -> e.message?.takeIf { it.isNotBlank() } ?: "Request failed"
     }
+
+    private fun HistoryWindowAggregation.toChartPoints(): List<ChartBucketPoint> =
+        buckets.map { bucket ->
+            ChartBucketPoint(
+                label = bucket.axisLabel,
+                delta = bucket.delta,
+                cumulative = bucket.closingCount
+            )
+        }
 }

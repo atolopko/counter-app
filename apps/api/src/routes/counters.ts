@@ -11,20 +11,23 @@ import type { DbClient } from '../db/client.js';
 import type { MetricsService } from '../observability/metrics.js';
 import {
   createCounter,
-  defaultDayStartMs,
   deleteCounter,
   deleteCounterLog,
   getCounterSummary,
   incrementCounter,
   listCounterLogs,
   listCounters,
+  resolvePeriodBoundaries,
   undoLastIncrement,
   updateCounter,
   updateCounterLog
 } from '../services/counterService.js';
 
 const DayStartQuerySchema = z.object({
-  dayStartMs: z.coerce.number().int().nonnegative().optional()
+  dayStartMs: z.coerce.number().int().nonnegative().optional(),
+  weekStartMs: z.coerce.number().int().nonnegative().optional(),
+  monthStartMs: z.coerce.number().int().nonnegative().optional(),
+  yearStartMs: z.coerce.number().int().nonnegative().optional()
 });
 
 export function registerCounterRoutes(
@@ -35,8 +38,8 @@ export function registerCounterRoutes(
 
   app.get('/api/v1/counters', { preHandler: authenticate }, async (request) => {
     const query = DayStartQuerySchema.parse(request.query);
-    const dayStartMs = query.dayStartMs ?? defaultDayStartMs();
-    const counters = await listCounters(db, request.user!.id, dayStartMs);
+    const periods = resolvePeriodBoundaries(query);
+    const counters = await listCounters(db, request.user!.id, periods);
     return { counters };
   });
 
@@ -49,8 +52,8 @@ export function registerCounterRoutes(
   app.get('/api/v1/counters/:id', { preHandler: authenticate }, async (request) => {
     const id = UuidSchema.parse((request.params as { id: string }).id);
     const query = DayStartQuerySchema.parse(request.query);
-    const dayStartMs = query.dayStartMs ?? defaultDayStartMs();
-    return getCounterSummary(db, request.user!.id, id, dayStartMs);
+    const periods = resolvePeriodBoundaries(query);
+    return getCounterSummary(db, request.user!.id, id, periods);
   });
 
   app.patch('/api/v1/counters/:id', { preHandler: authenticate }, async (request) => {

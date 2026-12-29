@@ -66,9 +66,13 @@ data class CounterDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int,
-    val legacyRoomId: Long? = null,
     val createdAt: String,
     val updatedAt: String
 )
@@ -80,12 +84,19 @@ data class CounterSummaryDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int,
-    val legacyRoomId: Long? = null,
     val createdAt: String,
     val updatedAt: String,
     val addedToday: Int = 0,
+    val addedThisWeek: Int = 0,
+    val addedThisMonth: Int = 0,
+    val addedThisYear: Int = 0,
     val latestLog: EventLogDto? = null
 )
 
@@ -103,16 +114,36 @@ data class EventLogsListResponseDto(
 data class CreateCounterRequestDto(
     val name: String,
     val lastIncrementAmount: Int = 10,
+    val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean = true,
     val sortOrder: Int? = null
 )
 
-@Serializable
+/**
+ * Tri-state wrapper for nullable PATCH fields so clients can distinguish:
+ * - [Unchanged]: omit the key from the JSON payload
+ * - [Set]`(null)`: emit explicit JSON `null` to clear the field
+ * - [Set]`(value)`: emit the non-null value
+ */
+sealed interface PatchField<out T> {
+    data object Unchanged : PatchField<Nothing>
+    data class Set<T>(val value: T) : PatchField<T>
+}
+
 data class UpdateCounterRequestDto(
     val name: String? = null,
     val lastIncrementAmount: Int? = null,
+    val incrementStep: Int? = null,
     val isExpanded: Boolean? = null,
-    val sortOrder: Int? = null
+    val sortOrder: Int? = null,
+    val dailyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val weeklyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val monthlyGoal: PatchField<Int?> = PatchField.Unchanged,
+    val yearlyGoal: PatchField<Int?> = PatchField.Unchanged
 )
 
 @Serializable
@@ -155,50 +186,8 @@ data class DeleteEventLogResponseDto(
 )
 
 // =============================================================================
-// Bulk Migration (Room SQLite -> Cloud Postgres)
+// Lossless JSON Backup / Restore
 // =============================================================================
-
-@Serializable
-data class MigrationLogInputDto(
-    val legacyLogId: Long? = null,
-    val timestampMs: Long,
-    val amountChanged: Int,
-    val resultingCount: Int? = null
-)
-
-@Serializable
-data class MigrationCounterInputDto(
-    val legacyCounterId: Long? = null,
-    val name: String,
-    val currentCount: Int? = null,
-    val lastIncrementAmount: Int = 10,
-    val isExpanded: Boolean = true,
-    val sortOrder: Int = 0,
-    val logs: List<MigrationLogInputDto> = emptyList()
-)
-
-@Serializable
-data class BulkMigrationRequestDto(
-    val clientMigrationId: String? = null,
-    val sourceAppVersion: String? = null,
-    val sourceDeviceId: String? = null,
-    val exportedAtMs: Long? = null,
-    val counters: List<MigrationCounterInputDto>
-)
-
-@Serializable
-data class BulkMigrationResponseDto(
-    val idempotentReplay: Boolean? = null,
-    val clientMigrationId: String? = null,
-    val countersImported: Int? = null,
-    val eventsImported: Int? = null,
-    val payloadSha256: String? = null,
-    val migratedCounters: Int = 0,
-    val skippedCounters: Int = 0,
-    val migratedLogs: Int = 0,
-    val skippedLogs: Int = 0,
-    val counters: List<CounterDto> = emptyList()
-)
 
 @Serializable
 data class JsonImportResponseDto(
@@ -206,10 +195,6 @@ data class JsonImportResponseDto(
     val eventsImported: Int,
     val counters: List<CounterDto> = emptyList()
 )
-
-// =============================================================================
-// Lossless JSON Backup / Restore
-// =============================================================================
 
 @Serializable
 data class LosslessExportLogDto(
@@ -224,6 +209,11 @@ data class LosslessExportCounterDto(
     val name: String,
     val currentCount: Int,
     val lastIncrementAmount: Int,
+    val incrementStep: Int = 1,
+    val dailyGoal: Int? = null,
+    val weeklyGoal: Int? = null,
+    val monthlyGoal: Int? = null,
+    val yearlyGoal: Int? = null,
     val isExpanded: Boolean,
     val sortOrder: Int = 0,
     val logs: List<LosslessExportLogDto>

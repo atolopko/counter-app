@@ -1,10 +1,10 @@
 # Count It! — Cloud-Synced Event & Counter Tracker
 
-Cloud-ready full-stack personal counter and event history tracker (**TypeScript Fastify 5 REST API**, **Native Kotlin Jetpack Compose Android App**, and shared **Zod/TypeScript contract package**) backed by **Neon PostgreSQL 16** and **Google Cloud Run**. Supports strict per-user data isolation, invite-only Firebase Google Sign-In, transactional event history with undo/edit/delete recomputation, lossless JSON backup/restore (with richer export planned for the future web app), idempotent Room-to-Cloud migration for existing Android devices, and full request observability.
+Cloud-ready full-stack personal counter and event history tracker (**TypeScript Fastify 5 REST API**, **Native Kotlin Jetpack Compose Android App**, and shared **Zod/TypeScript contract package**) backed by **Neon PostgreSQL 16** and **Google Cloud Run**. Supports strict per-user data isolation, invite-only Firebase Google Sign-In, transactional event history with undo/edit/delete recomputation, lossless JSON backup/restore (with richer export planned for the future web app), and full request observability.
 
 ### Monorepo Architecture
 - `apps/api/` — `@counter-app/api`: Fastify 5 + TypeScript REST API, SQL migrations (`apps/api/sql/`), Neon/PGlite DB layer, Swagger `/docs`, Prometheus `/metrics`, and Cloud Logging structured request logs.
-- `apps/android/` — Native Kotlin + Jetpack Compose (Material 3) + Vico charting Android app (`com.example.counterapp`), using Credential Manager + Firebase Auth, Hidden Dev Mode, and guided lossless Room-to-Cloud migration.
+- `apps/android/` — Native Kotlin + Jetpack Compose (Material 3) + Vico charting Android app (`com.example.counterapp`), using Credential Manager + Firebase Auth and Hidden Dev Mode.
 - `packages/shared/` — `@counter-app/shared`: Shared Zod schemas and TypeScript DTOs used by the API and ready for future web clients.
 - `infra/` — Cloud Build (`cloudbuild.yaml`), Cloud Run deployment (`deploy-cloud-run.sh`), Cloud Logging metrics (`setup-observability.sh`), and PostgreSQL backup/restore scripts (`db-dump.sh`, `db-restore.sh`).
 - `apps/web/` *(planned)* — Future sibling React/Vite web app sharing `@counter-app/shared` and Firebase Auth/Hosting (see [§9](#9-future-sibling-web-app-appsweb)).
@@ -114,7 +114,7 @@ INITIAL_ADMIN_EMAIL=atolopko@gmail.com npm run seed
 ```
 
 ### Adding a New Schema Migration
-1. Add a sequentially numbered SQL file under `apps/api/sql/` (e.g., `0002_add_feature.sql`).
+1. Add a sequentially numbered SQL file under `apps/api/sql/` (e.g., `0003_add_feature.sql`).
 2. Test locally with `npm test` (runs every migration cleanly on fresh PGlite) and against a Neon branch (`neon checkout dev && npm run migrate`).
 3. Deploy `dev` first, verify, then deploy `prod` (migrations run idempotently on server boot via `DATABASE_URL_UNPOOLED`).
 
@@ -177,10 +177,10 @@ psql "$DST_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
 | Test Suite | Command | What It Verifies |
 | :--- | :--- | :--- |
 | **Build & Typecheck** | `npm run build && npm run typecheck` | Compiles `@counter-app/shared` + `@counter-app/api` with strict TypeScript. |
-| **API Integration Suite** | `npm test` | Runs Vitest (`apps/api/test/api.integration.test.ts` & `migration.test.ts`) against real in-memory PostgreSQL 16 (PGlite): auth/allowlist, strict per-user isolation, counter CRUD, transactional increment/undo/edit/delete recomputation, idempotent bulk migration (`clientMigrationId`), lossless JSON backup/restore, and metrics. |
+| **API Integration Suite** | `npm test` | Runs Vitest (`apps/api/test/api.integration.test.ts` & `migration.test.ts`) against real in-memory PostgreSQL 16 (PGlite): auth/allowlist, strict per-user isolation, counter CRUD, transactional increment/undo/edit/delete recomputation, lossless JSON backup/restore, and metrics. |
 | **Live Local E2E Smoke** | `E2E_BASE_URL=http://localhost:8080 E2E_DEV_EMAIL=atolopko@gmail.com npm run test:e2e` | Exercises a running local server (PGlite or Neon `dev`) end-to-end and auto-cleans temporary test records. |
 | **Live Cloud E2E Smoke** | `E2E_BASE_URL=https://counter-app-api-dev-vvcbu74mca-ue.a.run.app E2E_AUTH_TOKEN="<firebase_id_token>" npm run test:e2e` | Exercises live Cloud Run `dev` or `prod` with a real Firebase Google ID token and auto-cleans test records. |
-| **Android Unit Tests & APK** | `(cd apps/android && JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin)` | Runs JVM unit tests (ViewModels, API client, Room migration coordinator, Dev Mode config), compiles instrumented tests, and builds the debug APK. |
+| **Android Unit Tests & APK** | `(cd apps/android && JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin)` | Runs JVM unit tests (ViewModels, API client, repository, Dev Mode config), compiles instrumented tests, and builds the debug APK. |
 
 ### Obtain a Firebase ID Token for Developer CLI / `curl` / E2E Testing
 End-user apps manage and refresh Firebase ID tokens automatically via Google Sign-In. For manual `curl` requests, Swagger UI (`/docs`), or cloud E2E smoke runs, use the local CLI token helper (`apps/api/scripts/token-server.mjs`):
@@ -268,7 +268,7 @@ To re-apply or update metric definitions:
 
 Count It! is **invite-only** and **strictly per-user isolated**:
 - **Invite-Only Allowlist**: Every user signs in with their Google account via Firebase Auth, and the backend verifies that their verified Google email exists in the PostgreSQL `users` table with `is_active = TRUE`. Uninvited accounts receive `403 ACCESS_DENIED`.
-- **Strict Per-User Isolation**: Every counter, event log, migration receipt, export, and import is scoped by `WHERE user_id = request.user.id`. Users can never read or modify another user's counters or history—even an admin cannot access another user's private counters via the standard counter endpoints.
+- **Strict Per-User Isolation**: Every counter, event log, export, and import is scoped by `WHERE user_id = request.user.id`. Users can never read or modify another user's counters or history—even an admin cannot access another user's private counters via the standard counter endpoints.
 - **Admin Role (`is_admin`)**: Only users with `is_admin = TRUE` can call `GET/POST/PATCH /api/v1/users` to manage the allowlist (non-admins receive `403 ADMIN_REQUIRED`).
 - **Initial Admin Bootstrap**: On startup, the API ensures `INITIAL_ADMIN_EMAIL` (`atolopko@gmail.com`) exists in `users` with `is_admin = TRUE, is_active = TRUE`.
 - **Per-Environment Allowlists**: `dev` and `prod` use separate Neon PostgreSQL branches, so inviting a user in `prod` does not automatically add them to `dev` (and vice versa).
@@ -310,7 +310,7 @@ psql "$(neon connection-string production)" -c \
 
 ## 8. Native Android App (`apps/android`)
 
-Built in native **Kotlin + Jetpack Compose (Material 3)** with **Vico** trend charts, **Android Credential Manager + Firebase Auth**, and an offline read-only Room archive for lossless migration.
+Built in native **Kotlin + Jetpack Compose (Material 3)** with **Vico** trend charts and **Android Credential Manager + Firebase Auth**, backed directly by the cloud REST API.
 
 ### Build & Run Unit Tests
 ```bash
@@ -389,21 +389,15 @@ Copy `apps/android/app/build/outputs/apk/debug/app-debug.apk` to your phone (e.g
 - **Switch Environments**: Pick between **Cloud PROD**, **Cloud DEV** (`https://counter-app-api-dev-vvcbu74mca-ue.a.run.app`), and **Local** (`http://10.0.2.2:8080` or `http://127.0.0.1:8080` with `X-Dev-User-Email`), persisted in `counterapp_server_prefs`.
 - **Visual Guardrail**: Whenever any non-production server or `DEV` auth mode is active, a colored **DEV MODE** banner is pinned at the top of the app showing the active target so you never mistake `dev`/`local` data for `prod`.
 
-### Safe In-Place Upgrade & Lossless Room-to-Cloud Migration
-Existing Android installs of Count It! can be upgraded **in place** without losing any counters or event history:
-1. **Package Continuity**: The app retains the exact `applicationId = "com.example.counterapp"`, so `adb install -r` upgrades over the legacy Room-only app while preserving the on-device SQLite database (`counter_database`).
-2. **Signing Keystore & SHA-1 Requirement**:
-   - Android requires an in-place upgrade to be signed with the **same keystore** as the installed app (otherwise Android rejects the update with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
-   - Firebase Google Sign-In validates the signing certificate SHA-1 registered on Firebase Android App `1:327148059325:android:939533460b0fb2d70fd5d4`. The local debug keystore SHA-1 (`86:A1:CC:EC:95:DC:A0:F8:DC:5B:8C:70:72:3D:67:67:85:94:E9:42`) is already registered. If building on a new machine or with a release keystore, register its SHA-1 and refresh `apps/android/app/google-services.json`:
-     ```bash
-     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
-     firebase apps:android:sha:create 1:327148059325:android:939533460b0fb2d70fd5d4 <SHA1> --project counter-app-202612
-     ```
-3. **Guided Migration Dialog**: After signing in with Google, if legacy data is detected in the local Room DB (`counter_database`) and has not yet been migrated for the active `(environment, user)` pair, a guided **Migrate Local Data to Cloud** dialog appears showing exact counter and event counts.
-4. **Save a Lossless JSON Backup First**: Directly inside the migration dialog, tap **Share / Save JSON Backup** or **Copy JSON Backup** to export a complete lossless `schemaVersion: 1` JSON snapshot of your Room database before uploading.
-5. **Idempotent Retries (`clientMigrationId`)**: The app generates and persists a deterministic `clientMigrationId` per `(envUrl, userIdentity)` scope (SHA-256 scoped in `SharedPrefsMigrationStateStore`) and sends it to `POST /api/v1/migrations/import`. If a network error occurs mid-upload, retrying reuses the exact same `clientMigrationId` so the server replays the receipt without creating duplicate counters or events.
-6. **Per-Environment Isolation (`dev` vs. `prod`)**: Because migration state is scoped by `(envUrl, userIdentity)`, you can safely test migrating your phone's local Room data into **Cloud DEV** first, verify everything, and later switch to **Cloud PROD** and migrate cleanly into `prod`.
-7. **Read-Only Local Archive**: The legacy Room database (`counter_database`) is **never deleted or mutated** by the cloud upgrade—it remains untouched on-device as a read-only safety archive.
+### Signing Keystore & Legacy v1.0 Migration Note
+- **Signing Keystore & SHA-1 Requirement**:
+  - Android requires an in-place upgrade (`adb install -r`) to be signed with the **same keystore** as the installed app (otherwise Android rejects the update with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
+  - Firebase Google Sign-In validates the signing certificate SHA-1 registered on Firebase Android App `1:327148059325:android:939533460b0fb2d70fd5d4`. The local debug keystore SHA-1 (`86:A1:CC:EC:95:DC:A0:F8:DC:5B:8C:70:72:3D:67:67:85:94:E9:42`) is already registered. If building on a new machine or with a release keystore, register its SHA-1 and refresh `apps/android/app/google-services.json`:
+    ```bash
+    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
+    firebase apps:android:sha:create 1:327148059325:android:939533460b0fb2d70fd5d4 <SHA1> --project counter-app-202612
+    ```
+- **Legacy v1.0 Room Migration History**: Release `v2.0.0` served as the one-time migration bridge from the legacy `v1.0` local Room SQLite database (`counter_database`) to Cloud PostgreSQL. That bridge code has since been removed; current builds clean up any orphaned `counter_database` file and legacy migration preferences on startup.
 
 ---
 
@@ -421,6 +415,6 @@ The monorepo is intentionally structured so a sibling React/Vite web client (`ap
 - Technical Specification: [docs/tech_spec.md](./docs/tech_spec.md)
 - Neon Branch Policy: [neon.ts](./neon.ts)
 - Shared DTO & Zod validation package: `packages/shared/src/index.ts`
-- API source & SQL migrations: `apps/api/src/` · `apps/api/sql/0001_initial_schema.sql`
+- API source & SQL migrations: `apps/api/src/` · `apps/api/sql/`
 - Infrastructure scripts: `infra/deploy-cloud-run.sh` · `infra/setup-observability.sh` · `infra/db-dump.sh` · `infra/db-restore.sh`
 - Android App source: `apps/android/app/src/main/kotlin/com/example/counterapp/`

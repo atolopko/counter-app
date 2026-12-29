@@ -16,12 +16,30 @@ export interface CounterRow extends Record<string, unknown> {
   name: string;
   current_count: number;
   last_increment_amount: number;
+  increment_step: number;
+  daily_goal: number | null;
+  weekly_goal: number | null;
+  monthly_goal: number | null;
+  yearly_goal: number | null;
   is_expanded: boolean;
   sort_order: number;
   created_at: string | Date;
   updated_at: string | Date;
   added_today?: number;
+  added_this_week?: number;
+  added_this_month?: number;
+  added_this_year?: number;
 }
+
+export interface PeriodBoundariesMs {
+  dayStartMs: number;
+  weekStartMs: number;
+  monthStartMs: number;
+  yearStartMs: number;
+}
+
+const COUNTER_COLUMNS =
+  'id, user_id, name, current_count, last_increment_amount, increment_step, daily_goal, weekly_goal, monthly_goal, yearly_goal, is_expanded, sort_order, created_at, updated_at';
 
 export interface EventLogRow extends Record<string, unknown> {
   id: string;
@@ -42,6 +60,10 @@ export function toEpochMs(val: string | Date): number {
   return val instanceof Date ? val.getTime() : Date.parse(val);
 }
 
+function toNullableNumber(val: number | null | undefined): number | null {
+  return val === null || val === undefined ? null : Number(val);
+}
+
 export function mapCounterRow(row: CounterRow): CounterDto {
   return {
     id: row.id,
@@ -49,6 +71,11 @@ export function mapCounterRow(row: CounterRow): CounterDto {
     name: row.name,
     currentCount: Number(row.current_count),
     lastIncrementAmount: Number(row.last_increment_amount),
+    incrementStep: Number(row.increment_step),
+    dailyGoal: toNullableNumber(row.daily_goal),
+    weeklyGoal: toNullableNumber(row.weekly_goal),
+    monthlyGoal: toNullableNumber(row.monthly_goal),
+    yearlyGoal: toNullableNumber(row.yearly_goal),
     isExpanded: Boolean(row.is_expanded),
     sortOrder: Number(row.sort_order),
     createdAt: toIso(row.created_at),
@@ -69,9 +96,32 @@ export function mapEventLogRow(row: EventLogRow): EventLogDto {
   };
 }
 
-export function defaultDayStartMs(): number {
-  const now = new Date();
+export function defaultDayStartMs(now: Date = new Date()): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+}
+
+export function defaultWeekStartMs(now: Date = new Date()): number {
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6);
+}
+
+export function defaultMonthStartMs(now: Date = new Date()): number {
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+}
+
+export function defaultYearStartMs(now: Date = new Date()): number {
+  return Date.UTC(now.getUTCFullYear(), 0, 1);
+}
+
+export function resolvePeriodBoundaries(
+  query: Partial<PeriodBoundariesMs> = {},
+  now: Date = new Date()
+): PeriodBoundariesMs {
+  return {
+    dayStartMs: query.dayStartMs ?? defaultDayStartMs(now),
+    weekStartMs: query.weekStartMs ?? defaultWeekStartMs(now),
+    monthStartMs: query.monthStartMs ?? defaultMonthStartMs(now),
+    yearStartMs: query.yearStartMs ?? defaultYearStartMs(now)
+  };
 }
 
 /**
@@ -111,7 +161,7 @@ export async function recalculateCounterLogs(
     `UPDATE counters
      SET current_count = $1, updated_at = NOW()
      WHERE id = $2 AND user_id = $3
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+     RETURNING ${COUNTER_COLUMNS}`,
     [runningCount, counterId, userId]
   );
 
@@ -128,9 +178,12 @@ export async function recalculateCounterLogs(
 export async function listCounters(
   db: DbClient,
   userId: string,
-  dayStartMs: number
+  periods: PeriodBoundariesMs
 ): Promise<CounterSummaryDto[]> {
-  const dayStartIso = new Date(dayStartMs).toISOString();
+  const dayStartIso = new Date(periods.dayStartMs).toISOString();
+  const weekStartIso = new Date(periods.weekStartMs).toISOString();
+  const monthStartIso = new Date(periods.monthStartMs).toISOString();
+  const yearStartIso = new Date(periods.yearStartMs).toISOString();
 
   const [countersRes, latestLogsRes] = await Promise.all([
     db.query<CounterRow>(
@@ -140,21 +193,35 @@ export async function listCounters(
          c.name,
          c.current_count,
          c.last_increment_amount,
+         c.increment_step,
+         c.daily_goal,
+         c.weekly_goal,
+         c.monthly_goal,
+         c.yearly_goal,
          c.is_expanded,
          c.sort_order,
          c.created_at,
          c.updated_at,
-         COALESCE(today.added_today, 0)::int AS added_today
+         COALESCE(periods.added_today, 0)::int AS added_today,
+         COALESCE(periods.added_this_week, 0)::int AS added_this_week,
+         COALESCE(periods.added_this_month, 0)::int AS added_this_month,
+         COALESCE(periods.added_this_year, 0)::int AS added_this_year
        FROM counters c
        LEFT JOIN (
-         SELECT counter_id, SUM(amount_changed)::int AS added_today
+         SELECT
+           counter_id,
+           COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $2::timestamptz), 0)::int AS added_today,
+           COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $3::timestamptz), 0)::int AS added_this_week,
+           COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $4::timestamptz), 0)::int AS added_this_month,
+           COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $5::timestamptz), 0)::int AS added_this_year
          FROM event_logs
-         WHERE user_id = $1 AND occurred_at >= $2::timestamptz
+         WHERE user_id = $1
+           AND occurred_at >= LEAST($2::timestamptz, $3::timestamptz, $4::timestamptz, $5::timestamptz)
          GROUP BY counter_id
-       ) today ON today.counter_id = c.id
+       ) periods ON periods.counter_id = c.id
        WHERE c.user_id = $1
        ORDER BY c.sort_order ASC, c.created_at ASC`,
-      [userId, dayStartIso]
+      [userId, dayStartIso, weekStartIso, monthStartIso, yearStartIso]
     ),
     db.query<EventLogRow>(
       `SELECT DISTINCT ON (counter_id)
@@ -174,6 +241,9 @@ export async function listCounters(
   return countersRes.rows.map((row) => ({
     ...mapCounterRow(row),
     addedToday: Number(row.added_today ?? 0),
+    addedThisWeek: Number(row.added_this_week ?? 0),
+    addedThisMonth: Number(row.added_this_month ?? 0),
+    addedThisYear: Number(row.added_this_year ?? 0),
     latestLog: latestByCounter.get(row.id) ?? null
   }));
 }
@@ -182,9 +252,12 @@ export async function getCounterSummary(
   db: DbClient,
   userId: string,
   counterId: string,
-  dayStartMs: number
+  periods: PeriodBoundariesMs
 ): Promise<CounterSummaryDto> {
-  const dayStartIso = new Date(dayStartMs).toISOString();
+  const dayStartIso = new Date(periods.dayStartMs).toISOString();
+  const weekStartIso = new Date(periods.weekStartMs).toISOString();
+  const monthStartIso = new Date(periods.monthStartMs).toISOString();
+  const yearStartIso = new Date(periods.yearStartMs).toISOString();
 
   const counterRes = await db.query<CounterRow>(
     `SELECT
@@ -193,18 +266,35 @@ export async function getCounterSummary(
        c.name,
        c.current_count,
        c.last_increment_amount,
+       c.increment_step,
+       c.daily_goal,
+       c.weekly_goal,
+       c.monthly_goal,
+       c.yearly_goal,
        c.is_expanded,
        c.sort_order,
        c.created_at,
        c.updated_at,
-       COALESCE((
-         SELECT SUM(e.amount_changed)::int
-         FROM event_logs e
-         WHERE e.counter_id = c.id AND e.user_id = c.user_id AND e.occurred_at >= $3::timestamptz
-       ), 0)::int AS added_today
+       COALESCE(periods.added_today, 0)::int AS added_today,
+       COALESCE(periods.added_this_week, 0)::int AS added_this_week,
+       COALESCE(periods.added_this_month, 0)::int AS added_this_month,
+       COALESCE(periods.added_this_year, 0)::int AS added_this_year
      FROM counters c
+     LEFT JOIN (
+       SELECT
+         counter_id,
+         COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $3::timestamptz), 0)::int AS added_today,
+         COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $4::timestamptz), 0)::int AS added_this_week,
+         COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $5::timestamptz), 0)::int AS added_this_month,
+         COALESCE(SUM(amount_changed) FILTER (WHERE occurred_at >= $6::timestamptz), 0)::int AS added_this_year
+       FROM event_logs
+       WHERE counter_id = $1
+         AND user_id = $2
+         AND occurred_at >= LEAST($3::timestamptz, $4::timestamptz, $5::timestamptz, $6::timestamptz)
+       GROUP BY counter_id
+     ) periods ON periods.counter_id = c.id
      WHERE c.id = $1 AND c.user_id = $2`,
-    [counterId, userId, dayStartIso]
+    [counterId, userId, dayStartIso, weekStartIso, monthStartIso, yearStartIso]
   );
 
   const row = counterRes.rows[0];
@@ -224,8 +314,29 @@ export async function getCounterSummary(
   return {
     ...mapCounterRow(row),
     addedToday: Number(row.added_today ?? 0),
+    addedThisWeek: Number(row.added_this_week ?? 0),
+    addedThisMonth: Number(row.added_this_month ?? 0),
+    addedThisYear: Number(row.added_this_year ?? 0),
     latestLog: latestRes.rows[0] ? mapEventLogRow(latestRes.rows[0]) : null
   };
+}
+
+function validateGoalValues(input: {
+  dailyGoal?: number | null;
+  weeklyGoal?: number | null;
+  monthlyGoal?: number | null;
+  yearlyGoal?: number | null;
+}): void {
+  for (const [label, value] of [
+    ['dailyGoal', input.dailyGoal],
+    ['weeklyGoal', input.weeklyGoal],
+    ['monthlyGoal', input.monthlyGoal],
+    ['yearlyGoal', input.yearlyGoal]
+  ] as const) {
+    if (value !== undefined && value !== null && value <= 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', `${label} must be greater than 0`);
+    }
+  }
 }
 
 export async function createCounter(
@@ -236,6 +347,11 @@ export async function createCounter(
   if (input.lastIncrementAmount <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'lastIncrementAmount must be greater than 0');
   }
+  const incrementStep = input.incrementStep ?? 1;
+  if (incrementStep <= 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'incrementStep must be greater than 0');
+  }
+  validateGoalValues(input);
 
   let sortOrder = input.sortOrder;
   if (sortOrder === undefined) {
@@ -247,10 +363,21 @@ export async function createCounter(
   }
 
   const res = await db.query<CounterRow>(
-    `INSERT INTO counters (user_id, name, current_count, last_increment_amount, is_expanded, sort_order)
-     VALUES ($1, $2, 0, $3, $4, $5)
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
-    [userId, input.name, input.lastIncrementAmount, input.isExpanded, sortOrder]
+    `INSERT INTO counters (user_id, name, current_count, last_increment_amount, increment_step, daily_goal, weekly_goal, monthly_goal, yearly_goal, is_expanded, sort_order)
+     VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING ${COUNTER_COLUMNS}`,
+    [
+      userId,
+      input.name,
+      input.lastIncrementAmount,
+      incrementStep,
+      input.dailyGoal ?? null,
+      input.weeklyGoal ?? null,
+      input.monthlyGoal ?? null,
+      input.yearlyGoal ?? null,
+      input.isExpanded,
+      sortOrder
+    ]
   );
 
   return mapCounterRow(res.rows[0]);
@@ -265,23 +392,41 @@ export async function updateCounter(
   if (input.lastIncrementAmount !== undefined && input.lastIncrementAmount <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'lastIncrementAmount must be greater than 0');
   }
+  if (input.incrementStep !== undefined && input.incrementStep <= 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'incrementStep must be greater than 0');
+  }
+  validateGoalValues(input);
 
   const res = await db.query<CounterRow>(
     `UPDATE counters
      SET name = COALESCE($3, name),
          last_increment_amount = COALESCE($4, last_increment_amount),
-         is_expanded = COALESCE($5, is_expanded),
-         sort_order = COALESCE($6, sort_order),
+         increment_step = COALESCE($5, increment_step),
+         is_expanded = COALESCE($6, is_expanded),
+         sort_order = COALESCE($7, sort_order),
+         daily_goal = CASE WHEN $8::boolean THEN $9::int ELSE daily_goal END,
+         weekly_goal = CASE WHEN $10::boolean THEN $11::int ELSE weekly_goal END,
+         monthly_goal = CASE WHEN $12::boolean THEN $13::int ELSE monthly_goal END,
+         yearly_goal = CASE WHEN $14::boolean THEN $15::int ELSE yearly_goal END,
          updated_at = NOW()
      WHERE id = $1 AND user_id = $2
-     RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+     RETURNING ${COUNTER_COLUMNS}`,
     [
       counterId,
       userId,
       input.name ?? null,
       input.lastIncrementAmount ?? null,
+      input.incrementStep ?? null,
       input.isExpanded ?? null,
-      input.sortOrder ?? null
+      input.sortOrder ?? null,
+      input.dailyGoal !== undefined,
+      input.dailyGoal ?? null,
+      input.weeklyGoal !== undefined,
+      input.weeklyGoal ?? null,
+      input.monthlyGoal !== undefined,
+      input.monthlyGoal ?? null,
+      input.yearlyGoal !== undefined,
+      input.yearlyGoal ?? null
     ]
   );
 
@@ -321,7 +466,7 @@ export async function incrementCounter(
 
   return db.transaction(async (tx) => {
     const counterRes = await tx.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT ${COUNTER_COLUMNS}
        FROM counters
        WHERE id = $1 AND user_id = $2
        FOR UPDATE`,
@@ -384,7 +529,7 @@ export async function incrementCounter(
         const upd = await tx.query<CounterRow>(
           `UPDATE counters SET last_increment_amount = $1, updated_at = NOW()
            WHERE id = $2 AND user_id = $3
-           RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+           RETURNING ${COUNTER_COLUMNS}`,
           [input.amount, counterId, userId]
         );
         finalCounter = mapCounterRow(upd.rows[0]);
@@ -402,7 +547,7 @@ export async function incrementCounter(
            last_increment_amount = CASE WHEN $2 > 0 THEN $2 ELSE last_increment_amount END,
            updated_at = NOW()
        WHERE id = $3 AND user_id = $4
-       RETURNING id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at`,
+       RETURNING ${COUNTER_COLUMNS}`,
       [provisionalCount, input.amount, counterId, userId]
     );
 
@@ -421,7 +566,7 @@ export async function undoLastIncrement(
 ): Promise<{ counter: CounterDto; undoneLog: EventLogDto | null }> {
   return db.transaction(async (tx) => {
     const counterRes = await tx.query<CounterRow>(
-      `SELECT id, user_id, name, current_count, last_increment_amount, is_expanded, sort_order, created_at, updated_at
+      `SELECT ${COUNTER_COLUMNS}
        FROM counters
        WHERE id = $1 AND user_id = $2
        FOR UPDATE`,

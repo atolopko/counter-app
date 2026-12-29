@@ -235,7 +235,7 @@ db_print_summary() {
   # Query each expected table cleanly only if it exists
   local summary_parts=()
   local tbl cnt exists
-  for tbl in users counters event_logs client_migrations; do
+  for tbl in users counters event_logs; do
     exists="$(psql "$url" -At -v ON_ERROR_STOP=1 -c "SELECT CASE WHEN to_regclass('public.${tbl}') IS NOT NULL THEN 1 ELSE 0 END;")"
     if [[ "$exists" == "1" ]]; then
       cnt="$(psql "$url" -At -v ON_ERROR_STOP=1 -c "SELECT COUNT(*) FROM public.${tbl};")"

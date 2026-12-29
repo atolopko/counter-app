@@ -1,6 +1,6 @@
 # Count It! — Technical Specification
 
-This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, idempotent Room-to-Cloud migration protocol, and future web app integration plan for **Count It!**.
+This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, and future web app integration plan for **Count It!**.
 
 ---
 
@@ -9,8 +9,7 @@ This document specifies the cloud architecture, PostgreSQL 16 schema, REST API c
 ```mermaid
 flowchart LR
   subgraph Clients
-    AND["Native Android App<br/>(Kotlin + Compose + Vico)<br/>com.example.counterapp"]
-    ROOM[("Legacy Room SQLite<br/>counter_database<br/>(Read-Only Archive)")]
+    AND["Native Android App<br/>(Kotlin + Compose)<br/>com.example.counterapp"]
     WEB["Future Web App<br/>(apps/web · React + Vite)"]
   end
 
@@ -34,7 +33,6 @@ flowchart LR
   WEB -.->|"Firebase JS SDK"| FB
   AND -->|"HTTPS + Bearer JWT"| CR_PROD
   AND -.->|"Hidden Dev Mode"| CR_DEV
-  AND -->|"Read-only inspect / backup"| ROOM
   WEB -.->|"Firebase Hosting /api/** rewrite"| CR_PROD
 
   CR_PROD -->|"Verify JWT"| FB
@@ -53,12 +51,16 @@ flowchart LR
   - **Cloud / Neon**: `pg.Pool` over pooled `DATABASE_URL` (`-pooler` hostname) for runtime queries, and direct `DATABASE_URL_UNPOOLED` for startup/CLI SQL migrations.
   - **Local / Test**: Embedded PostgreSQL 16 via `@electric-sql/pglite` when `FORCE_PGLITE=true` or in Vitest (`NODE_ENV=test`), requiring zero local Docker containers.
 - **Scale-to-Zero**: Cloud Run services run with `min-instances=0`, `max-instances=2`, `1 vCPU`, `512Mi` memory. Startup runs SQL migrations idempotently before listening.
+- **Android Optimistic Outbox & Sync (`apps/android/.../data/sync/`)**:
+  - Counter increments update UI state (`currentCount`, daily/weekly/monthly/yearly totals, and `latestLog`) immediately on tap and persist durably to `filesDir/pending_increments.json` via atomic temp-file-and-rename (`FilePendingIncrementStore`) before dispatching HTTP.
+  - `IncrementSyncCoordinator` drains queued items per active `(normalizedBaseUrl, authScope)` in single-flight FIFO order, sending each tap's exact `timestampMs` and stable `Idempotency-Key` (`clientEventId`), with bounded exponential backoff (`2s` → `4s` → `8s` → `16s` → `30s`) on transient errors and eviction + server reconciliation on permanent `400`/`403`/`404`/`409`/`422` errors.
+  - Strict scope isolation ensures `DEV`/Local queued writes never flush into `PROD` or another signed-in account, and `HomeScreen` surfaces sync state (`Saved`, `Syncing`, `PendingRetry`) via a top-bar cloud icon and status/retry dialog.
 
 ---
 
 ## 2. PostgreSQL 16 Schema
 
-Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql).
+Defined in [apps/api/sql/0001_initial_schema.sql](../apps/api/sql/0001_initial_schema.sql), [apps/api/sql/0002_drop_client_migrations.sql](../apps/api/sql/0002_drop_client_migrations.sql), [apps/api/sql/0003_add_increment_step.sql](../apps/api/sql/0003_add_increment_step.sql), and [apps/api/sql/0004_add_counter_goals.sql](../apps/api/sql/0004_add_counter_goals.sql).
 
 ### `users`
 Stores the invite-only Google Sign-In allowlist and admin flag.
@@ -85,7 +87,12 @@ Stores each user's counters. Strictly owned by `user_id`.
 | `user_id` | `UUID` | `NOT NULL REFERENCES users(id) ON DELETE CASCADE` | Strict ownership key |
 | `name` | `TEXT` | `NOT NULL` | Counter title (1–160 chars) |
 | `current_count` | `INT` | `NOT NULL DEFAULT 0` | Cached total, transactionally synchronized with `event_logs` |
-| `last_increment_amount` | `INT` | `NOT NULL DEFAULT 10 CHECK (last_increment_amount > 0)` | Default quick-increment step |
+| `last_increment_amount` | `INT` | `NOT NULL DEFAULT 10 CHECK (last_increment_amount > 0)` | Current/default increment amount applied by the main increment button |
+| `increment_step` | `INT` | `NOT NULL DEFAULT 1 CHECK (increment_step > 0)` | Step amount used by the `Step -` / `Step +` controls to adjust `last_increment_amount` |
+| `daily_goal` | `INT` | `CHECK (daily_goal IS NULL OR daily_goal > 0)` | Optional positive daily target |
+| `weekly_goal` | `INT` | `CHECK (weekly_goal IS NULL OR weekly_goal > 0)` | Optional positive rolling 7-day target |
+| `monthly_goal` | `INT` | `CHECK (monthly_goal IS NULL OR monthly_goal > 0)` | Optional positive calendar-month target |
+| `yearly_goal` | `INT` | `CHECK (yearly_goal IS NULL OR yearly_goal > 0)` | Optional positive calendar-year target |
 | `is_expanded` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | UI card expand/collapse state |
 | `sort_order` | `INT` | `NOT NULL DEFAULT 0` | Display ordering |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | |
@@ -94,7 +101,7 @@ Stores each user's counters. Strictly owned by `user_id`.
 - **Index**: `idx_counters_user_sort ON counters (user_id, sort_order ASC, created_at ASC)`
 
 ### `event_logs`
-Immutable-order audit trail of every increment, adjustment, or migrated historical event.
+Immutable-order audit trail of every increment, adjustment, or imported historical event.
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
@@ -115,21 +122,7 @@ Immutable-order audit trail of every increment, adjustment, or migrated historic
 
 > **Transactional Consistency**: Whenever an event log is edited (`PATCH .../logs/:logId`), deleted (`DELETE .../logs/:logId`), or undone (`POST .../undo`), the API locks the parent counter row in a PostgreSQL transaction, recomputes `resulting_count` across the counter's ordered `(occurred_at ASC, seq ASC)` log timeline, and updates `counters.current_count` atomically.
 
-### `client_migrations`
-Tracks idempotent Room-to-Cloud bulk migrations per user.
-
-| Column | Type | Constraints | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | |
-| `user_id` | `UUID` | `NOT NULL REFERENCES users(id) ON DELETE CASCADE` | |
-| `client_migration_id` | `TEXT` | `NOT NULL` | Client-generated UUID scoped per `(envUrl, userIdentity)` |
-| `source_app_version` | `TEXT` | Nullable | Android `versionName` / `versionCode` |
-| `counters_imported` | `INT` | `NOT NULL` | Count of imported counters |
-| `events_imported` | `INT` | `NOT NULL` | Count of imported event logs |
-| `payload_sha256` | `TEXT` | `NOT NULL` | SHA-256 digest of the canonical request payload |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | |
-
-- **Unique Constraint**: `UNIQUE (user_id, client_migration_id)`
+> **Schema History**: `0001_initial_schema.sql` originally created a `client_migrations` table to support the one-time `v2.0.0` Room-to-Cloud migration bridge from `v1.0` Room SQLite. `0002_drop_client_migrations.sql` drops `client_migrations` now that the migration bridge has been retired.
 
 ---
 
@@ -170,10 +163,10 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/counters?dayStartMs=<ms>` | Authenticated | Lists caller's counters with `addedToday` and `latestLog`. |
-| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `isExpanded`, `sortOrder`). Returns `201`. |
-| `GET` | `/api/v1/counters/:id?dayStartMs=<ms>` | Authenticated | Returns a single counter summary owned by caller (`404` otherwise). |
-| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `isExpanded`, or `sortOrder`. |
+| `GET` | `/api/v1/counters?dayStartMs=<ms>&weekStartMs=<ms>&monthStartMs=<ms>&yearStartMs=<ms>` | Authenticated | Lists caller's counters with `addedToday`, `addedThisWeek`, `addedThisMonth`, `addedThisYear`, and `latestLog` (all 4 boundary query parameters are optional and default to UTC day/7-day/month/year starts). |
+| `POST` | `/api/v1/counters` | Authenticated | Creates a counter (`name`, `lastIncrementAmount`, `incrementStep`, optional `dailyGoal`, `weeklyGoal`, `monthlyGoal`, `yearlyGoal`, `isExpanded`, `sortOrder`). Returns `201`. |
+| `GET` | `/api/v1/counters/:id?dayStartMs=<ms>&weekStartMs=<ms>&monthStartMs=<ms>&yearStartMs=<ms>` | Authenticated | Returns a single counter summary owned by caller (`404` otherwise), including period totals and configured goals. |
+| `PATCH` | `/api/v1/counters/:id` | Authenticated | Updates `name`, `lastIncrementAmount`, `incrementStep`, `dailyGoal`, `weeklyGoal`, `monthlyGoal`, `yearlyGoal`, `isExpanded`, or `sortOrder`. Omitting a goal leaves it unchanged; passing explicit `null` clears it; values `<= 0` fail with `400 VALIDATION_ERROR`. |
 | `DELETE` | `/api/v1/counters/:id` | Authenticated | Deletes counter and cascades its `event_logs`. Returns `204`. |
 | `POST` | `/api/v1/counters/:id/increment` | Authenticated | Atomically adds an event log (`amount`, optional `timestampMs`, optional `Idempotency-Key` / `idempotencyKey` / `clientEventId`) and updates `current_count`. |
 | `POST` | `/api/v1/counters/:id/undo` | Authenticated | Removes the latest event log by `(occurred_at DESC, seq DESC)` and recalculates `current_count`. |
@@ -181,15 +174,14 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 | `PATCH` | `/api/v1/counters/:id/logs/:logId` | Authenticated | Edits `amountChanged` and/or `timestampMs` and recomputes all subsequent `resulting_count` values and `current_count`. |
 | `DELETE` | `/api/v1/counters/:id/logs/:logId` | Authenticated | Deletes a specific log entry and recomputes all subsequent `resulting_count` values and `current_count`. |
 
-### Migration & Import / Export
+### Lossless Backup & Import / Export
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/migrations/import` | Authenticated | Idempotent bulk import from Android Room (`clientMigrationId` or `Idempotency-Key`). Returns `201` on first import, `200` with `idempotentReplay: true` on retries. |
 | `GET` | `/api/v1/export/json` | Authenticated | Exports all caller's counters and ordered event logs in lossless `schemaVersion: 1` JSON format. |
 | `POST` | `/api/v1/import/json` | Authenticated | Imports counters and event logs from a `schemaVersion: 1` lossless JSON backup. Returns `201`. |
 
-> **Note**: Legacy date-only (`MM/DD/YY`) lossy text import/export has been removed from the API and Android app; richer export features will be provided in the future sibling web app (`apps/web`).
+> **Note**: Legacy date-only (`MM/DD/YY`) lossy text import/export and the one-time `v2.0.0` Room bulk migration endpoint (`POST /api/v1/migrations/import`) have been removed; richer export features will be provided in the future sibling web app (`apps/web`).
 
 ---
 
@@ -209,29 +201,7 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 
 ---
 
-## 5. Idempotent Room-to-Cloud Migration Protocol
-
-Designed for zero-data-loss in-place upgrades of existing Android devices (`com.example.counterapp`):
-
-1. **Read-Only Legacy Inspection (`LegacyRoomReader.kt`)**:
-   - Opens the existing on-device Room database (`counter_database`) in read-only mode to count legacy counters and event logs without modifying or deleting the SQLite file.
-2. **Scoped Migration State (`MigrationStateStore.kt`)**:
-   - Computes `scopeKey = SHA-256(normalizedEnvUrl + "|" + normalizedUserIdentity)`.
-   - Persists a stable `clientMigrationId` (UUID) and completion receipt per scope in `SharedPreferences`.
-   - Because the scope includes `envUrl`, migrating into **Cloud DEV** does not block later migrating the same local archive into **Cloud PROD**.
-3. **Optional Lossless JSON Backup**:
-   - Before invoking the network import, the user can export/copy a `schemaVersion: 1` JSON backup directly from `MigrationDialog`.
-4. **Transactional & Idempotent Upload (`POST /api/v1/migrations/import`)**:
-   - Client sends `clientMigrationId`, `sourceAppVersion`, `exportedAtMs`, and all counters sorted by legacy `id` with logs sorted by `(timestampMs ASC, legacyLogId ASC)`.
-   - Server opens a single PostgreSQL transaction:
-     - Checks `client_migrations` for `(user_id, client_migration_id)`. If present, immediately returns `200 OK` with `idempotentReplay: true` and the original counts + current counters.
-     - Otherwise, inserts all counters and ordered `event_logs` (preserving exact tie order via `seq`), verifies running `resulting_count` / `current_count`, inserts the `client_migrations` receipt (with `payload_sha256`), and commits (`201 Created`).
-5. **Post-Upload Verification**:
-   - `LocalMigrationCoordinator` verifies the response counts match the local dump before marking the scope migrated. On transient network errors, the dialog stays retryable and reuses the same `clientMigrationId`.
-
----
-
-## 6. Future `apps/web` Integration Blueprint
+## 5. Future `apps/web` Integration Blueprint
 
 Adding a sibling React/Vite web application under `apps/web/` requires minimal wiring:
 1. **Workspace Package**: Create `apps/web/package.json` (`@counter-app/web`) depending on `@counter-app/shared` (already included in root `"workspaces": ["packages/*", "apps/*"]`).

@@ -34,7 +34,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -61,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import com.example.counterapp.auth.SignedInGoogleUser
 import com.example.counterapp.data.AndroidAuthMode
 import com.example.counterapp.data.ServerConfig
-import com.example.counterapp.data.migration.PendingMigrationInfo
 import com.example.counterapp.util.AppVersion
 
 private enum class ServerPreset(val label: String) {
@@ -310,9 +308,6 @@ fun AccountMenuButton(
 @Composable
 fun DevModeSettingsDialog(
     currentConfig: ServerConfig,
-    migrationInfo: PendingMigrationInfo? = null,
-    canOpenMigrationDialog: Boolean = false,
-    onOpenMigrationDialog: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ServerConfig) -> Unit
 ) {
@@ -410,43 +405,6 @@ fun DevModeSettingsDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Local DB Archive & Migration",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                val snapshot = migrationInfo?.snapshot
-                val receipt = migrationInfo?.alreadyMigratedReceipt
-                val migrationStatusText = when {
-                    snapshot == null -> "Checking local DB..."
-                    !snapshot.hasData -> "No legacy local DB data found on this device."
-                    receipt != null ->
-                        "Migrated to ${currentConfig.environmentLabel}: " +
-                            "${receipt.countersImported} counters, ${receipt.eventsImported} events " +
-                            "(local DB archive preserved)."
-                    else ->
-                        "Pending for ${currentConfig.environmentLabel}: " +
-                            "${snapshot.counterCount} counters, ${snapshot.eventCount} events."
-                }
-
-                Text(
-                    text = migrationStatusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                if (snapshot?.hasData == true && canOpenMigrationDialog) {
-                    OutlinedButton(
-                        onClick = onOpenMigrationDialog,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Open Migration Dialog")
                     }
                 }
 

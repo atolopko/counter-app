@@ -1,17 +1,21 @@
 package com.example.counterapp
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,47 +35,89 @@ import com.example.counterapp.data.CounterApiClient
 import com.example.counterapp.data.ServerConfig
 import com.example.counterapp.data.ServerConfigStore
 import com.example.counterapp.data.SharedPrefsServerConfigStore
-import com.example.counterapp.data.migration.LocalMigrationCoordinator
-import com.example.counterapp.data.migration.PendingMigrationInfo
-import com.example.counterapp.data.migration.RoomLegacyDataSource
-import com.example.counterapp.data.migration.SharedPrefsMigrationStateStore
+import com.example.counterapp.data.sync.FilePendingIncrementStore
+import com.example.counterapp.data.sync.IncrementSyncCoordinator
+import com.example.counterapp.data.sync.SyncStatus
+import com.example.counterapp.data.sync.resolveActiveSyncScopeKey
 import com.example.counterapp.ui.HistoryViewModel
 import com.example.counterapp.ui.HomeViewModel
 import com.example.counterapp.ui.components.DevModeSettingsDialog
 import com.example.counterapp.ui.components.GoogleSignInGate
-import com.example.counterapp.ui.components.MigrationDialog
-import com.example.counterapp.ui.components.MigrationDialogUiState
 import com.example.counterapp.ui.screens.HistoryScreen
 import com.example.counterapp.ui.screens.HomeScreen
 import com.example.counterapp.ui.theme.CounterAppTheme
-import com.example.counterapp.util.AppVersion
+import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val HISTORY_FLUSH_TIMEOUT_MS = 2_000L
+
+private class AppContainer(appContext: Context) {
+    val serverConfigStore: ServerConfigStore = SharedPrefsServerConfigStore(appContext)
+    val authSessionManager: AuthSessionManager = FirebaseAuthSessionManager()
+    val apiClient = CounterApiClient(
+        configProvider = { serverConfigStore.load() },
+        idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
+    )
+    val cloudRepository = CloudCounterRepository(apiClient)
+    val activeScopeProvider: () -> String? = {
+        resolveActiveSyncScopeKey(
+            serverConfig = serverConfigStore.load(),
+            signedInUser = authSessionManager.currentUser.value
+        )
+    }
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingStoreWriteExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "pending-increment-store-io").apply { isDaemon = true }
+    }
+    private val pendingIncrementStore = FilePendingIncrementStore(
+        file = File(appContext.filesDir, "pending_increments.json"),
+        writeExecutor = pendingStoreWriteExecutor
+    )
+    val syncCoordinator = IncrementSyncCoordinator(
+        repository = cloudRepository,
+        store = pendingIncrementStore,
+        scope = syncScope,
+        activeScopeProvider = activeScopeProvider
+    )
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val serverConfigStore = SharedPrefsServerConfigStore(applicationContext)
-        val authSessionManager = FirebaseAuthSessionManager()
-        val apiClient = CounterApiClient(
-            configProvider = { serverConfigStore.load() },
-            idTokenProvider = { forceRefresh -> authSessionManager.getValidIdToken(forceRefresh) }
-        )
-        val cloudRepository = CloudCounterRepository(apiClient)
-        val migrationCoordinator = LocalMigrationCoordinator(
-            legacyDataSource = RoomLegacyDataSource(applicationContext),
-            stateStore = SharedPrefsMigrationStateStore(applicationContext),
-            apiClient = apiClient
-        )
+        // Best-effort cleanup of legacy v1.0 Room DB and v2.0.0 migration prefs
+        runCatching { applicationContext.deleteDatabase("counter_database") }
+        runCatching { applicationContext.deleteSharedPreferences("counterapp_migration_prefs") }
+
+        val container = getOrCreateContainer(applicationContext)
 
         setContent {
             CounterAppTheme {
                 CounterAppRoot(
-                    cloudRepository = cloudRepository,
-                    serverConfigStore = serverConfigStore,
-                    authSessionManager = authSessionManager,
-                    migrationCoordinator = migrationCoordinator
+                    cloudRepository = container.cloudRepository,
+                    serverConfigStore = container.serverConfigStore,
+                    authSessionManager = container.authSessionManager,
+                    syncCoordinator = container.syncCoordinator,
+                    activeScopeKeyProvider = { container.activeScopeProvider().orEmpty() }
                 )
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var appContainer: AppContainer? = null
+
+        private fun getOrCreateContainer(appContext: Context): AppContainer {
+            return appContainer ?: synchronized(this) {
+                appContainer ?: AppContainer(appContext.applicationContext).also {
+                    appContainer = it
+                }
             }
         }
     }
@@ -82,9 +128,16 @@ fun CounterAppRoot(
     cloudRepository: CloudCounterRepository,
     serverConfigStore: ServerConfigStore,
     authSessionManager: AuthSessionManager,
-    migrationCoordinator: LocalMigrationCoordinator? = null
+    syncCoordinator: IncrementSyncCoordinator,
+    activeScopeKeyProvider: () -> String = {
+        resolveActiveSyncScopeKey(
+            serverConfig = serverConfigStore.load(),
+            signedInUser = authSessionManager.currentUser.value
+        ).orEmpty()
+    }
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val signedInUser by authSessionManager.currentUser.collectAsStateWithLifecycle()
 
@@ -93,49 +146,35 @@ fun CounterAppRoot(
     var isSigningIn by remember { mutableStateOf(false) }
     var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
-    var migrationInfo by remember { mutableStateOf<PendingMigrationInfo?>(null) }
-    var showMigrationDialog by remember { mutableStateOf(false) }
-    var migrationUiState by remember { mutableStateOf<MigrationDialogUiState>(MigrationDialogUiState.Ready) }
-    var dismissedMigrationScopes by remember { mutableStateOf(setOf<String>()) }
-    var migrationRefreshSignal by remember { mutableIntStateOf(0) }
-
     val updateServerConfig: (ServerConfig) -> Unit = { next ->
         serverConfigStore.save(next)
         serverConfig = next
         authErrorMessage = null
     }
 
+    val activeScopeKey = resolveActiveSyncScopeKey(serverConfig, signedInUser)
+
+    LaunchedEffect(activeScopeKey) {
+        syncCoordinator.cancelRetriesExcept(activeScopeKey)
+        if (activeScopeKey != null) {
+            syncCoordinator.flush(activeScopeKey)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeScopeKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && activeScopeKey != null) {
+                syncCoordinator.flush(activeScopeKey)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val requiresGoogleSignIn =
         serverConfig.authMode == AndroidAuthMode.FIREBASE && signedInUser == null
-
-    val activeUserIdentity: String? = when (serverConfig.authMode) {
-        AndroidAuthMode.FIREBASE ->
-            signedInUser?.email?.takeIf { it.isNotBlank() } ?: signedInUser?.uid
-        AndroidAuthMode.DEV ->
-            serverConfig.devEmail.trim().ifBlank { ServerConfig.DEFAULT_DEV_EMAIL }
-    }
-
-    val activeScopeKey = activeUserIdentity?.let { "${serverConfig.normalizedBaseUrl}|$it" }
-
-    LaunchedEffect(migrationCoordinator, requiresGoogleSignIn, serverConfig.normalizedBaseUrl, activeUserIdentity) {
-        if (migrationCoordinator == null || requiresGoogleSignIn || activeUserIdentity == null) {
-            showMigrationDialog = false
-            return@LaunchedEffect
-        }
-
-        val info = runCatching {
-            migrationCoordinator.inspectPendingMigration(
-                envUrl = serverConfig.normalizedBaseUrl,
-                userIdentity = activeUserIdentity
-            )
-        }.getOrNull()
-        migrationInfo = info
-
-        if (info?.isPending == true && activeScopeKey != null && activeScopeKey !in dismissedMigrationScopes) {
-            migrationUiState = MigrationDialogUiState.Ready
-            showMigrationDialog = true
-        }
-    }
 
     if (requiresGoogleSignIn) {
         GoogleSignInGate(
@@ -164,14 +203,11 @@ fun CounterAppRoot(
     } else {
         AppNavigation(
             cloudRepository = cloudRepository,
+            syncCoordinator = syncCoordinator,
+            activeScopeKey = activeScopeKey.orEmpty(),
+            activeScopeKeyProvider = activeScopeKeyProvider,
             serverConfig = serverConfig,
             signedInUser = signedInUser,
-            hasPendingLocalMigration = migrationInfo?.isPending == true,
-            migrationRefreshSignal = migrationRefreshSignal,
-            onOpenMigrationDialog = {
-                migrationUiState = MigrationDialogUiState.Ready
-                showMigrationDialog = true
-            },
             onLongPressTitle = { showDevModeDialog = true },
             onOpenDevMode = { showDevModeDialog = true },
             onSwitchToProd = { updateServerConfig(ServerConfig()) },
@@ -183,66 +219,9 @@ fun CounterAppRoot(
         )
     }
 
-    if (showMigrationDialog && migrationInfo != null && activeUserIdentity != null && migrationCoordinator != null) {
-        MigrationDialog(
-            snapshot = migrationInfo!!.snapshot,
-            environmentLabel = serverConfig.environmentLabel,
-            userIdentity = activeUserIdentity,
-            uiState = migrationUiState,
-            onMigrateNow = {
-                if (migrationUiState !is MigrationDialogUiState.Migrating) {
-                    migrationUiState = MigrationDialogUiState.Migrating
-                    coroutineScope.launch {
-                        val result = runCatching {
-                            migrationCoordinator.executeMigration(
-                                envUrl = serverConfig.normalizedBaseUrl,
-                                userIdentity = activeUserIdentity,
-                                sourceAppVersion = AppVersion.versionName
-                            )
-                        }
-                        result.onSuccess { execResult ->
-                            migrationUiState = MigrationDialogUiState.Success(
-                                countersImported = execResult.countersImported,
-                                eventsImported = execResult.eventsImported,
-                                replayed = execResult.replayed
-                            )
-                            migrationInfo = runCatching {
-                                migrationCoordinator.inspectPendingMigration(
-                                    envUrl = serverConfig.normalizedBaseUrl,
-                                    userIdentity = activeUserIdentity
-                                )
-                            }.getOrElse { migrationInfo }
-                            migrationRefreshSignal += 1
-                        }.onFailure { err ->
-                            migrationUiState = MigrationDialogUiState.Error(
-                                err.message ?: "Migration failed. Please check your connection and retry."
-                            )
-                        }
-                    }
-                }
-            },
-            onSkipForNow = {
-                if (activeScopeKey != null) {
-                    dismissedMigrationScopes = dismissedMigrationScopes + activeScopeKey
-                }
-                showMigrationDialog = false
-            },
-            onDone = {
-                showMigrationDialog = false
-            }
-        )
-    }
-
     if (showDevModeDialog) {
         DevModeSettingsDialog(
             currentConfig = serverConfig,
-            migrationInfo = migrationInfo,
-            canOpenMigrationDialog = !requiresGoogleSignIn && activeUserIdentity != null && migrationCoordinator != null,
-            onOpenMigrationDialog = {
-                showDevModeDialog = false
-                migrationUiState = MigrationDialogUiState.Ready
-                showMigrationDialog = true
-            },
             onDismiss = { showDevModeDialog = false },
             onSave = { nextConfig ->
                 updateServerConfig(nextConfig)
@@ -255,11 +234,11 @@ fun CounterAppRoot(
 @Composable
 fun AppNavigation(
     cloudRepository: CloudCounterRepository,
+    syncCoordinator: IncrementSyncCoordinator,
+    activeScopeKey: String,
+    activeScopeKeyProvider: () -> String = { activeScopeKey },
     serverConfig: ServerConfig = ServerConfig(),
     signedInUser: SignedInGoogleUser? = null,
-    hasPendingLocalMigration: Boolean = false,
-    migrationRefreshSignal: Int = 0,
-    onOpenMigrationDialog: () -> Unit = {},
     onLongPressTitle: () -> Unit = {},
     onOpenDevMode: () -> Unit = {},
     onSwitchToProd: () -> Unit = {},
@@ -273,12 +252,17 @@ fun AppNavigation(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HomeViewModel(cloudRepository) as T
+                        return HomeViewModel(
+                            repository = cloudRepository,
+                            syncCoordinator = syncCoordinator,
+                            activeScopeKeyProvider = activeScopeKeyProvider
+                        ) as T
                     }
                 }
             )
             var hasObservedInitialConfig by remember { mutableStateOf(false) }
-            LaunchedEffect(serverConfig, signedInUser?.uid, migrationRefreshSignal) {
+            LaunchedEffect(activeScopeKey) {
+                viewModel.onScopeChanged(activeScopeKey)
                 if (hasObservedInitialConfig) {
                     viewModel.refresh()
                 } else {
@@ -290,8 +274,6 @@ fun AppNavigation(
                 onNavigateToHistory = { id -> navController.navigate("history/$id") },
                 serverConfig = serverConfig,
                 signedInUser = signedInUser,
-                hasPendingLocalMigration = hasPendingLocalMigration,
-                onOpenMigrationDialog = onOpenMigrationDialog,
                 onLongPressTitle = onLongPressTitle,
                 onOpenDevMode = onOpenDevMode,
                 onSwitchToProd = onSwitchToProd,
@@ -307,7 +289,21 @@ fun AppNavigation(
                 factory = object : ViewModelProvider.Factory {
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                         @Suppress("UNCHECKED_CAST")
-                        return HistoryViewModel(cloudRepository, counterId) as T
+                        return HistoryViewModel(
+                            repository = cloudRepository,
+                            counterId = counterId,
+                            beforeLoadFlush = {
+                                val scopeKey = activeScopeKeyProvider()
+                                if (scopeKey.isNotEmpty() &&
+                                    syncCoordinator.getPendingForCounter(scopeKey, counterId).isNotEmpty() &&
+                                    syncCoordinator.getSyncStatus(scopeKey) !is SyncStatus.PendingRetry
+                                ) {
+                                    withTimeoutOrNull(HISTORY_FLUSH_TIMEOUT_MS) {
+                                        syncCoordinator.flushAndAwait(scopeKey)
+                                    }
+                                }
+                            }
+                        ) as T
                     }
                 }
             )

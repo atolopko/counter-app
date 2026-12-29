@@ -1,6 +1,5 @@
 package com.example.counterapp.ui.screens
 
-import android.graphics.Paint
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
@@ -47,27 +47,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.counterapp.data.CloudEventLog
+import com.example.counterapp.ui.HistoryBucket
 import com.example.counterapp.ui.HistoryRange
 import com.example.counterapp.ui.HistoryViewModel
-import com.patrykandpatrick.vico.compose.axis.horizontal.rememberBottomAxis
-import com.patrykandpatrick.vico.compose.axis.vertical.rememberStartAxis
-import com.patrykandpatrick.vico.compose.chart.Chart
-import com.patrykandpatrick.vico.compose.chart.column.columnChart
-import com.patrykandpatrick.vico.compose.chart.scroll.rememberChartScrollSpec
-import com.patrykandpatrick.vico.compose.component.lineComponent
-import com.patrykandpatrick.vico.compose.component.textComponent
-import com.patrykandpatrick.vico.core.axis.AxisItemPlacer
-import com.patrykandpatrick.vico.core.axis.AxisPosition
-import com.patrykandpatrick.vico.core.axis.formatter.AxisValueFormatter
-import com.patrykandpatrick.vico.core.chart.column.ColumnChart
-import com.patrykandpatrick.vico.core.chart.layout.HorizontalLayout
-import java.text.SimpleDateFormat
+import com.example.counterapp.ui.components.ChartMode
+import com.example.counterapp.ui.components.HistoryChart
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,8 +74,12 @@ fun HistoryScreen(
     val logs by viewModel.logs.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
-    val dailyStats by viewModel.dailyStats.collectAsState()
+    val windowAggregation by viewModel.windowAggregation.collectAsState()
     val selectedRange by viewModel.selectedRange.collectAsState()
+    val chartMode by viewModel.chartMode.collectAsState()
+    val chartPoints by viewModel.chartPoints.collectAsState()
+    val goalLines by viewModel.goalLines.collectAsState()
+    val canGoNext by viewModel.canGoNext.collectAsState()
     var editingLog by remember { mutableStateOf<CloudEventLog?>(null) }
 
     Scaffold(
@@ -121,111 +119,136 @@ fun HistoryScreen(
                 )
             }
 
-            // Fixed Top Panel: Range selector and Graph
+            // Fixed Top Panel: Range selector, Window nav, Mode toggle, and Graph
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 SingleChoiceSegmentedButtonRow(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     HistoryRange.entries.forEachIndexed { index, range ->
-                        val label = when (range) {
-                            HistoryRange.LAST_7_DAYS -> "7d"
-                            HistoryRange.LAST_30_DAYS -> "30d"
-                            HistoryRange.YTD -> "YTD"
-                            HistoryRange.ALL -> "All"
-                        }
                         SegmentedButton(
                             selected = selectedRange == range,
                             onClick = { viewModel.setRange(range) },
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = HistoryRange.entries.size
-                            )
+                            ),
+                            icon = {}
                         ) {
-                            Text(label, style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = range.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                if (dailyStats.isNotEmpty()) {
-                    val xAxisValueFormatter = remember(dailyStats) {
-                        val formatter = DateTimeFormatter.ofPattern("MM/dd")
-                        AxisValueFormatter<AxisPosition.Horizontal.Bottom> { value, _ ->
-                            val index = value.toInt()
-                            if (index in dailyStats.indices) {
-                                dailyStats[index].date.format(formatter)
-                            } else {
-                                ""
-                            }
-                        }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { viewModel.previousWindow() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous period"
+                        )
                     }
-
-                    val yAxisValueFormatter = remember {
-                        AxisValueFormatter<AxisPosition.Vertical.Start> { value, _ ->
-                            value.toInt().toString()
-                        }
-                    }
-
-                    Chart(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(250.dp)
-                            .padding(top = 16.dp),
-                        chart = columnChart(
-                            columns = listOf(
-                                lineComponent(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                    shape = CircleShape
-                                ),
-                                lineComponent(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = CircleShape
-                                )
-                            ),
-                            mergeMode = ColumnChart.MergeMode.Stack
-                        ),
-                        chartModelProducer = viewModel.modelProducer,
-                        startAxis = rememberStartAxis(
-                            valueFormatter = yAxisValueFormatter,
-                            itemPlacer = AxisItemPlacer.Vertical.default(maxItemCount = 6)
-                        ),
-                        bottomAxis = rememberBottomAxis(
-                            label = textComponent(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textSize = 8.sp,
-                                textAlign = Paint.Align.CENTER
-                            ),
-                            labelRotationDegrees = -45f,
-                            valueFormatter = xAxisValueFormatter,
-                            itemPlacer = AxisItemPlacer.Horizontal.default(spacing = 2)
-                        ),
-                        horizontalLayout = HorizontalLayout.Segmented,
-                        chartScrollSpec = rememberChartScrollSpec(isScrollEnabled = false),
-                        isZoomEnabled = false
+                    Text(
+                        text = windowAggregation.window.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                } else {
+                    IconButton(
+                        onClick = { viewModel.nextWindow() },
+                        enabled = canGoNext
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next period"
+                        )
+                    }
+                }
+
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .width(200.dp)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                ) {
+                    ChartMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = chartMode == mode,
+                            onClick = { viewModel.setChartMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = ChartMode.entries.size
+                            ),
+                            icon = {}
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                val hasNoWindowData = chartPoints.isEmpty() ||
+                    (windowAggregation.windowLogs.isEmpty() && windowAggregation.openingCount == 0)
+
+                if (isLoading && logs.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .height(250.dp)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .height(220.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (isLoading) {
-                            CircularProgressIndicator()
-                        } else {
-                            Text("No data for this range")
-                        }
+                        CircularProgressIndicator()
                     }
+                } else if (hasNoWindowData) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No data for this period",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    HistoryChart(
+                        points = chartPoints,
+                        mode = chartMode,
+                        openingCount = windowAggregation.openingCount,
+                        goalLines = goalLines,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                    )
                 }
             }
 
             HorizontalDivider()
 
-            // Scrollable Bottom Panel: Event Logs
+            // Scrollable Bottom Panel: Event Logs (ungrouped for DAY, grouped read-only otherwise)
             if (isLoading && logs.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -235,18 +258,49 @@ fun HistoryScreen(
                 ) {
                     CircularProgressIndicator()
                 }
+            } else if (selectedRange == HistoryRange.DAY) {
+                val dayLogs = windowAggregation.windowLogs
+                if (dayLogs.isEmpty()) {
+                    EmptyHistoryPeriodMessage(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        items(dayLogs, key = { it.id }) { log ->
+                            LogItem(
+                                log = log,
+                                onEdit = { editingLog = log },
+                                onDelete = { viewModel.deleteLog(log.id) }
+                            )
+                        }
+                    }
+                }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    items(logs, key = { it.id }) { log ->
-                        LogItem(
-                            log = log,
-                            onEdit = { editingLog = log },
-                            onDelete = { viewModel.deleteLog(log.id) }
-                        )
+                val groupedRows = windowAggregation.groupedLogRows
+                if (groupedRows.isEmpty()) {
+                    EmptyHistoryPeriodMessage(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        items(
+                            items = groupedRows,
+                            key = { "${it.startDate}_${it.endDate}" }
+                        ) { bucket ->
+                            GroupedLogItem(bucket = bucket)
+                        }
                     }
                 }
             }
@@ -270,16 +324,35 @@ fun HistoryScreen(
 }
 
 @Composable
+private fun EmptyHistoryPeriodMessage(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "No entries in this period",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 fun EditLogDialog(
     log: CloudEventLog,
     onDismiss: () -> Unit,
     onConfirm: (Int, Long) -> Unit,
     onDelete: () -> Unit
 ) {
-    var amountText by remember { mutableStateOf(log.amountChanged.toString()) }
-    val sdf = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    var timestampText by remember { mutableStateOf(sdf.format(Date(log.timestamp))) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var amountText by remember(log.id, log.amountChanged) { mutableStateOf(log.amountChanged.toString()) }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val formatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+    val initialTimestampText = remember(log.timestamp, zoneId) {
+        Instant.ofEpochMilli(log.timestamp).atZone(zoneId).format(formatter)
+    }
+    var timestampText by remember(log.id, log.timestamp) { mutableStateOf(initialTimestampText) }
+    var amountError by remember { mutableStateOf<String?>(null) }
+    var timestampError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -288,21 +361,27 @@ fun EditLogDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = {
+                        amountText = it
+                        amountError = null
+                    },
                     label = { Text("Amount Changed") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    isError = amountError != null,
+                    supportingText = amountError?.let { err -> { Text(err) } }
                 )
                 TextField(
                     value = timestampText,
-                    onValueChange = { timestampText = it },
+                    onValueChange = {
+                        timestampText = it
+                        timestampError = null
+                    },
                     label = { Text("Timestamp (yyyy-MM-dd HH:mm)") },
                     modifier = Modifier.fillMaxWidth(),
-                    isError = error != null
+                    isError = timestampError != null,
+                    supportingText = timestampError?.let { err -> { Text(err) } }
                 )
-                if (error != null) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -342,15 +421,25 @@ fun EditLogDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val amount = amountText.toIntOrNull()
-                val date = try { sdf.parse(timestampText) } catch (_: Exception) { null }
-
-                if (amount == null) {
-                    error = "Invalid amount"
-                } else if (date == null) {
-                    error = "Invalid date format"
+                val amount = amountText.trim().toIntOrNull()
+                val trimmedTimestamp = timestampText.trim()
+                val parsedMs = if (trimmedTimestamp == initialTimestampText) {
+                    log.timestamp
                 } else {
-                    onConfirm(amount, date.time)
+                    try {
+                        LocalDateTime.parse(trimmedTimestamp, formatter)
+                            .atZone(zoneId)
+                            .toInstant()
+                            .toEpochMilli()
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
+                amountError = if (amount == null) "Invalid amount" else null
+                timestampError = if (parsedMs == null) "Invalid date format" else null
+                if (amount != null && parsedMs != null) {
+                    onConfirm(amount, parsedMs)
                 }
             }) {
                 Text("Save")
@@ -364,8 +453,11 @@ fun EditLogDialog(
 
 @Composable
 fun LogItem(log: CloudEventLog, onEdit: () -> Unit, onDelete: () -> Unit) {
-    val sdf = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
-    val dateString = remember(log.timestamp) { sdf.format(Date(log.timestamp)) }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
+    val timeString = remember(log.timestamp) {
+        Instant.ofEpochMilli(log.timestamp).atZone(zoneId).format(timeFormatter)
+    }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     if (showDeleteConfirm) {
@@ -398,7 +490,7 @@ fun LogItem(log: CloudEventLog, onEdit: () -> Unit, onDelete: () -> Unit) {
         },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(dateString, modifier = Modifier.padding(end = 8.dp))
+                Text(timeString, modifier = Modifier.padding(end = 8.dp))
                 IconButton(onClick = onEdit) {
                     Icon(Icons.Default.Edit, contentDescription = "Edit Entry")
                 }
@@ -406,6 +498,24 @@ fun LogItem(log: CloudEventLog, onEdit: () -> Unit, onDelete: () -> Unit) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete Entry", tint = MaterialTheme.colorScheme.error)
                 }
             }
+        }
+    )
+}
+
+@Composable
+fun GroupedLogItem(bucket: HistoryBucket) {
+    val sign = if (bucket.delta > 0) "+" else ""
+    val entryLabel = if (bucket.entryCount == 1) "1 entry" else "${bucket.entryCount} entries"
+
+    ListItem(
+        headlineContent = {
+            Text("$sign${bucket.delta} (${bucket.closingCount})")
+        },
+        supportingContent = {
+            Text(entryLabel)
+        },
+        trailingContent = {
+            Text(bucket.periodLabel)
         }
     )
 }

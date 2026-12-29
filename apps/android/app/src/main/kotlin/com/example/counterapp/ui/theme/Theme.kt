@@ -19,6 +19,17 @@ private val LightColorScheme = lightColorScheme(
     tertiary = Color(0xFF7D5260)
 )
 
+/**
+ * Stable, accessible colors for counter goals used consistently across expanded
+ * HomeScreen cards and HistoryScreen chart goal lines on both light and dark themes.
+ */
+object GoalColors {
+    val Daily: Color = Color(0xFF0D9488)
+    val Weekly: Color = Color(0xFF1E88E5)
+    val Monthly: Color = Color(0xFFD97706)
+    val Yearly: Color = Color(0xFFA855F7)
+}
+
 @Composable
 fun CounterAppTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

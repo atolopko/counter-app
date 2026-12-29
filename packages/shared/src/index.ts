@@ -71,9 +71,13 @@ export const CounterDtoSchema = z.object({
   name: z.string().min(1).max(160),
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
+  incrementStep: z.number().int().positive(),
+  dailyGoal: z.number().int().positive().nullable().default(null),
+  weeklyGoal: z.number().int().positive().nullable().default(null),
+  monthlyGoal: z.number().int().positive().nullable().default(null),
+  yearlyGoal: z.number().int().positive().nullable().default(null),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0),
-  legacyRoomId: z.number().int().positive().nullable().optional(),
   createdAt: IsoTimestampSchema,
   updatedAt: IsoTimestampSchema
 });
@@ -81,6 +85,9 @@ export type CounterDto = z.infer<typeof CounterDtoSchema>;
 
 export const CounterSummaryDtoSchema = CounterDtoSchema.extend({
   addedToday: z.number().int(),
+  addedThisWeek: z.number().int(),
+  addedThisMonth: z.number().int(),
+  addedThisYear: z.number().int(),
   latestLog: EventLogDtoSchema.nullable()
 });
 export type CounterSummaryDto = z.infer<typeof CounterSummaryDtoSchema>;
@@ -88,6 +95,11 @@ export type CounterSummaryDto = z.infer<typeof CounterSummaryDtoSchema>;
 export const CreateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160),
   lastIncrementAmount: z.number().int().default(10),
+  incrementStep: z.number().int().positive().default(1),
+  dailyGoal: z.number().int().positive().nullish(),
+  weeklyGoal: z.number().int().positive().nullish(),
+  monthlyGoal: z.number().int().positive().nullish(),
+  yearlyGoal: z.number().int().positive().nullish(),
   isExpanded: z.boolean().default(true),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -96,6 +108,11 @@ export type CreateCounterRequest = z.infer<typeof CreateCounterRequestSchema>;
 export const UpdateCounterRequestSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
   lastIncrementAmount: z.number().int().optional(),
+  incrementStep: z.number().int().positive().optional(),
+  dailyGoal: z.number().int().positive().nullable().optional(),
+  weeklyGoal: z.number().int().positive().nullable().optional(),
+  monthlyGoal: z.number().int().positive().nullable().optional(),
+  yearlyGoal: z.number().int().positive().nullable().optional(),
   isExpanded: z.boolean().optional(),
   sortOrder: z.number().int().min(0).optional()
 });
@@ -122,51 +139,6 @@ export const UpdateEventLogRequestSchema = z
 export type UpdateEventLogRequest = z.infer<typeof UpdateEventLogRequestSchema>;
 
 // =============================================================================
-// Bulk Migration (Room SQLite -> Cloud Postgres)
-// =============================================================================
-export const MigrationLogInputSchema = z.object({
-  legacyLogId: z.number().int().positive().optional(),
-  timestampMs: EpochMsSchema,
-  amountChanged: z.number().int(),
-  resultingCount: z.number().int().optional()
-});
-export type MigrationLogInput = z.infer<typeof MigrationLogInputSchema>;
-
-export const MigrationCounterInputSchema = z.object({
-  legacyCounterId: z.number().int().positive().optional(),
-  name: z.string().trim().min(1).max(160),
-  currentCount: z.number().int().optional(),
-  lastIncrementAmount: z.number().int().positive().default(10),
-  isExpanded: z.boolean().default(true),
-  sortOrder: z.number().int().min(0).default(0),
-  logs: z.array(MigrationLogInputSchema).default([])
-});
-export type MigrationCounterInput = z.infer<typeof MigrationCounterInputSchema>;
-
-export const BulkMigrationRequestSchema = z.object({
-  clientMigrationId: z.string().trim().min(1).max(128).optional(),
-  sourceAppVersion: z.string().trim().min(1).max(64).optional(),
-  sourceDeviceId: z.string().trim().min(1).max(128).optional(),
-  exportedAtMs: EpochMsSchema.optional(),
-  counters: z.array(MigrationCounterInputSchema)
-});
-export type BulkMigrationRequest = z.infer<typeof BulkMigrationRequestSchema>;
-
-export const BulkMigrationResponseDtoSchema = z.object({
-  idempotentReplay: z.boolean().optional(),
-  clientMigrationId: z.string().optional(),
-  countersImported: z.number().int().nonnegative().optional(),
-  eventsImported: z.number().int().nonnegative().optional(),
-  payloadSha256: z.string().optional(),
-  migratedCounters: z.number().int().nonnegative(),
-  skippedCounters: z.number().int().nonnegative(),
-  migratedLogs: z.number().int().nonnegative(),
-  skippedLogs: z.number().int().nonnegative(),
-  counters: z.array(CounterDtoSchema)
-});
-export type BulkMigrationResponseDto = z.infer<typeof BulkMigrationResponseDtoSchema>;
-
-// =============================================================================
 // Lossless JSON Backup / Restore
 // =============================================================================
 export const LosslessExportLogSchema = z.object({
@@ -181,6 +153,11 @@ export const LosslessExportCounterSchema = z.object({
   name: z.string().trim().min(1).max(160),
   currentCount: z.number().int(),
   lastIncrementAmount: z.number().int(),
+  incrementStep: z.number().int().positive().optional(),
+  dailyGoal: z.number().int().positive().nullish(),
+  weeklyGoal: z.number().int().positive().nullish(),
+  monthlyGoal: z.number().int().positive().nullish(),
+  yearlyGoal: z.number().int().positive().nullish(),
   isExpanded: z.boolean(),
   sortOrder: z.number().int().min(0).default(0),
   logs: z.array(LosslessExportLogSchema)
