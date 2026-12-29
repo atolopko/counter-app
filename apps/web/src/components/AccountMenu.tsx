@@ -1,7 +1,8 @@
-import { LogOut, Shield } from 'lucide-react';
+import { LogOut, Shield, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { WebUserDto } from '../lib/types';
 import { APP_VERSION } from '../lib/version';
+import { AdminUsersModal } from './AdminUsersModal';
 
 export function AccountMenu({
   user,
@@ -11,6 +12,7 @@ export function AccountMenu({
   onSignOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -39,7 +41,8 @@ export function AccountMenu({
   const initial = displayLabel.trim().charAt(0).toUpperCase() || '?';
 
   return (
-    <div ref={containerRef} className="relative">
+    <>
+      <div ref={containerRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
@@ -81,7 +84,20 @@ export function AccountMenu({
           </div>
 
           <div className="py-1">
-            {/* W5: Admin Allowlist menu item will be added here */}
+            {user.isAdmin && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  setAdminModalOpen(true);
+                }}
+                className="w-full px-4 py-2 text-left text-sm flex items-center gap-2.5 text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-elevated)] cursor-pointer transition"
+              >
+                <Users className="w-4 h-4 text-[var(--m3-on-surface-variant)]" />
+                <span>Manage Users (Allowlist)</span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -104,5 +120,14 @@ export function AccountMenu({
         </div>
       )}
     </div>
+
+      {user.isAdmin && (
+        <AdminUsersModal
+          open={adminModalOpen}
+          currentUser={user}
+          onClose={() => setAdminModalOpen(false)}
+        />
+      )}
+    </>
   );
 }
