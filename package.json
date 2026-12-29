@@ -7,15 +7,17 @@
   ],
   "scripts": {
     "dev:api": "npm run dev --workspace=@counter-app/api",
-    "build": "npm run build --workspace=@counter-app/shared && npm run build --workspace=@counter-app/api",
-    "test": "npm run test --workspace=@counter-app/api",
+    "dev:web": "npm run dev --workspace=@counter-app/web",
+    "build": "npm run build --workspace=@counter-app/shared && npm run build --workspace=@counter-app/api && npm run build --workspace=@counter-app/web",
+    "test": "npm run test --workspace=@counter-app/api && npm run test --workspace=@counter-app/web",
     "test:api": "npm run test --workspace=@counter-app/api",
+    "test:web": "npm run test --workspace=@counter-app/web",
     "test:e2e": "npm run test:e2e --workspace=@counter-app/api",
     "migrate": "npm run migrate --workspace=@counter-app/api",
     "seed": "npm run seed --workspace=@counter-app/api",
     "db:dump": "./infra/db-dump.sh",
     "db:restore": "./infra/db-restore.sh",
-    "typecheck": "npm run typecheck --workspace=@counter-app/shared && npm run typecheck --workspace=@counter-app/api",
+    "typecheck": "npm run typecheck --workspace=@counter-app/shared && npm run typecheck --workspace=@counter-app/api && npm run typecheck --workspace=@counter-app/web",
     "auth:token": "node apps/api/scripts/token-server.mjs"
   },
   "dependencies": {
