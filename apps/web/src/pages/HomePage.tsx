@@ -4,14 +4,18 @@ import { useState } from 'react';
 import { AddEditCounterModal } from '../components/AddEditCounterModal';
 import { CounterCard } from '../components/CounterCard';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { ExportJsonModal } from '../components/ExportJsonModal';
 import { FabMenu } from '../components/FabMenu';
+import { ImportJsonModal, ImportResultModal } from '../components/ImportJsonModal';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
 import { computePeriodBoundaries } from '../lib/dateHelpers';
 import type {
   CounterDto,
   CreateCounterRequest,
+  ImportJsonResponse,
   ListCountersResponse,
+  LosslessExportPayload,
   UpdateCounterRequest
 } from '../lib/types';
 
@@ -29,6 +33,12 @@ export function HomePage({
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCounter, setEditingCounter] = useState<CounterDto | null>(null);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importOutcome, setImportOutcome] = useState<{
+    result: ImportJsonResponse;
+    payload: LosslessExportPayload;
+  } | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
 
   const countersQ = useQuery({
@@ -126,14 +136,6 @@ export function HomePage({
   const isInitialLoading = countersQ.isLoading && counters.length === 0;
   const isBackgroundRefreshing = countersQ.isFetching && counters.length > 0;
 
-  const handleImportPlaceholder = () => {
-    notify('JSON backup import will be available soon.', 'info');
-  };
-
-  const handleExportPlaceholder = () => {
-    notify('JSON backup export will be available soon.', 'info');
-  };
-
   return (
     <main className="flex-1 w-full flex flex-col">
       {isBackgroundRefreshing && (
@@ -178,7 +180,7 @@ export function HomePage({
               </button>
               <button
                 type="button"
-                onClick={handleImportPlaceholder}
+                onClick={() => setShowImportModal(true)}
                 className="w-full py-2.5 px-4 rounded-xl border border-[var(--m3-outline)] text-[var(--m3-primary)] hover:bg-[var(--m3-surface-elevated)] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <Upload className="w-4 h-4" />
@@ -226,8 +228,8 @@ export function HomePage({
 
       <FabMenu
         onNewCounter={() => setShowAddModal(true)}
-        onImportJson={handleImportPlaceholder}
-        onExportJson={handleExportPlaceholder}
+        onImportJson={() => setShowImportModal(true)}
+        onExportJson={() => setShowExportModal(true)}
       />
 
       {showAddModal && (
@@ -245,6 +247,26 @@ export function HomePage({
           onUpdate={(id, body) => updateM.mutate({ id, body })}
           onDelete={(id) => deleteM.mutate(id)}
           busy={updateM.isPending || deleteM.isPending}
+        />
+      )}
+
+      {showExportModal && <ExportJsonModal onClose={() => setShowExportModal(false)} />}
+
+      {showImportModal && (
+        <ImportJsonModal
+          onClose={() => setShowImportModal(false)}
+          onImported={(result, payload) => {
+            setShowImportModal(false);
+            setImportOutcome({ result, payload });
+          }}
+        />
+      )}
+
+      {importOutcome && (
+        <ImportResultModal
+          result={importOutcome.result}
+          payload={importOutcome.payload}
+          onClose={() => setImportOutcome(null)}
         />
       )}
     </main>
