@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -38,6 +41,28 @@ val appGitBranch: String = (
         ?: runGitCommand("rev-parse", "--abbrev-ref", "HEAD")
     ).trim()
 
+val keystoreProperties = Properties().apply {
+    val keystoreFile = rootProject.file("keystore.properties")
+    if (keystoreFile.exists()) {
+        FileInputStream(keystoreFile).use { load(it) }
+    }
+}
+
+fun signingProp(envKey: String, propKey: String): String? =
+    providers.environmentVariable(envKey).orNull?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = signingProp("RELEASE_STORE_FILE", "storeFile")
+val releaseStorePassword = signingProp("RELEASE_STORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingProp("RELEASE_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingProp("RELEASE_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { !it.isNullOrBlank() } && file(releaseStoreFilePath!!).exists()
+
 android {
     namespace = "com.example.counterapp"
     compileSdk = 36
@@ -57,8 +82,22 @@ android {
         buildConfigField("String", "APP_GIT_BRANCH", "\"${escapeBuildConfigString(appGitBranch)}\"")
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

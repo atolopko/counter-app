@@ -19,6 +19,10 @@ build/
 **/build/
 local.properties
 **/local.properties
+keystore.properties
+**/keystore.properties
+*.jks
+*.keystore
 captures/
 .kotlin/
 **/.kotlin/

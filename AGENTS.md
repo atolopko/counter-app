@@ -14,6 +14,7 @@
   - `apps/android/app/build.gradle.kts` (`versionName = "X.Y.Z"`, incrementing `versionCode`)
   - `apps/web/package.json` (`"version": "X.Y.Z"`)
   - Shared release tag (`vX.Y.Z`) and release notes / docs
+- **Android release APK**: Every release must build a signed release APK from `apps/android/` (`./gradlew assembleRelease` using `apps/android/keystore.properties` or `RELEASE_*` env vars — never commit keystores or passwords), verify its signature with `apksigner`, and upload it as `CountIt-vX.Y.Z.apk` to `My Drive/CountIt!`. See `README.md` → **Release APK Signing & Distribution Workflow**.
 
 ## Monorepo Layout & Standard Checks
 

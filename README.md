@@ -389,6 +389,48 @@ Copy `apps/android/app/build/outputs/apk/debug/app-debug.apk` to your phone (e.g
 - **Switch Environments**: Pick between **Cloud PROD**, **Cloud DEV** (`https://counter-app-api-dev-vvcbu74mca-ue.a.run.app`), and **Local** (`http://10.0.2.2:8080` or `http://127.0.0.1:8080` with `X-Dev-User-Email`), persisted in `counterapp_server_prefs`.
 - **Visual Guardrail**: Whenever any non-production server or `DEV` auth mode is active, a colored **DEV MODE** banner is pinned at the top of the app showing the active target so you never mistake `dev`/`local` data for `prod`.
 
+### Release APK Signing & Distribution Workflow
+
+Release builds are signed via `apps/android/app/build.gradle.kts`, which reads signing credentials from environment variables (`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) first and falls back to the gitignored `apps/android/keystore.properties` file (see [apps/android/keystore.properties.example](./apps/android/keystore.properties.example)). When neither is configured (or the keystore file does not exist), `assembleRelease` produces an unsigned APK so CI/unit-test jobs without secrets still succeed. Release builds enforce HTTPS-only traffic (`src/main/res/xml/network_security_config.xml`), while debug builds allow cleartext HTTP to `10.0.2.2`, `localhost`, and `127.0.0.1` (`src/debug/res/xml/network_security_config.xml`).
+
+#### One-Time Setup (Per Release Machine)
+1. **Generate the release keystore** outside the repository (and back up both the `.jks` file and `apps/android/keystore.properties` in **1Password** — losing them prevents in-place upgrades):
+   ```bash
+   keytool -genkeypair -v \
+     -keystore ~/.android/countit-release.jks \
+     -alias countit \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+2. **Create `apps/android/keystore.properties`** (gitignored):
+   ```bash
+   cp apps/android/keystore.properties.example apps/android/keystore.properties
+   # Edit apps/android/keystore.properties with the absolute path to countit-release.jks and its passwords
+   ```
+3. **Register the release certificate SHA-1 and SHA-256 with Firebase** (required for Google Sign-In on Firebase Android App `1:327148059325:android:939533460b0fb2d70fd5d4`), then refresh `google-services.json`:
+   ```bash
+   keytool -list -v -keystore ~/.android/countit-release.jks -alias countit | grep -E "SHA1:|SHA256:"
+   firebase apps:android:sha:create 1:327148059325:android:939533460b0fb2d70fd5d4 <RELEASE_SHA1> --project counter-app-202612
+   firebase apps:android:sha:create 1:327148059325:android:939533460b0fb2d70fd5d4 <RELEASE_SHA256> --project counter-app-202612
+   firebase apps:sdkconfig android 1:327148059325:android:939533460b0fb2d70fd5d4 --project counter-app-202612 -o /tmp/google-services.json && mv /tmp/google-services.json apps/android/app/google-services.json
+   ```
+
+#### Per-Release Checklist
+1. **Bump shared version** (`X.Y.Z`) in lockstep across `apps/android/app/build.gradle.kts` (`versionName` + increment `versionCode`) and `apps/web/package.json` (`version`).
+2. **Build and verify the signed release APK**:
+   ```bash
+   export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+   export ANDROID_HOME="$HOME/Library/Android/sdk"
+   (cd apps/android && ./gradlew testDebugUnitTest assembleRelease)
+
+   # Verify APK signature
+   APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -n 1)"
+   "$APKSIGNER" verify --print-certs apps/android/app/build/outputs/apk/release/app-release.apk
+   ```
+3. **Upload to Google Drive (`My Drive/CountIt!`)** as a versioned filename (`CountIt-vX.Y.Z.apk`) for sideloading/distribution (for example, via `gdrive mutate upload`).
+4. **Tag the release** (`git tag -a vX.Y.Z -m "Count It! vX.Y.Z"`) together with the matching Web/API release.
+
+> **Debug → Release Upgrade Note**: Switching an existing device from a debug APK to the signed release APK requires a **one-time uninstall** first (`adb uninstall com.example.counterapp`) because the signing keys differ. Subsequent release APKs signed with the same keystore upgrade in place.
+
 ### Signing Keystore & Legacy v1.0 Migration Note
 - **Signing Keystore & SHA-1 Requirement**:
   - Android requires an in-place upgrade (`adb install -r`) to be signed with the **same keystore** as the installed app (otherwise Android rejects the update with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
