@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, Loader2, Plus, Upload } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AddEditCounterModal } from '../components/AddEditCounterModal';
 import { CounterCard } from '../components/CounterCard';
 import { ErrorBanner } from '../components/ErrorBanner';
@@ -31,8 +31,14 @@ export function HomePage({
 }) {
   const queryClient = useQueryClient();
   const { notify } = useToast();
-  const { enqueueIncrement, cancelOrFlushBeforeUndo, dropCounterPending, overlayCounters } =
-    useSync();
+  const {
+    enqueueIncrement,
+    cancelOrFlushBeforeUndo,
+    dropCounterPending,
+    markCounterDeleted,
+    overlayCounters
+  } = useSync();
+  const inlineQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCounter, setEditingCounter] = useState<CounterDto | null>(null);
@@ -50,7 +56,8 @@ export function HomePage({
       setErrorDismissed(false);
       return api.listCounters(computePeriodBoundaries());
     },
-    staleTime: 15_000
+    staleTime: 15_000,
+    refetchOnMount: 'always'
   });
 
   const createM = useMutation({
@@ -65,7 +72,7 @@ export function HomePage({
     }
   });
 
-  const updateM = useMutation({
+  const editModalM = useMutation({
     mutationFn: ({ id, body }: { id: string; body: UpdateCounterRequest }) =>
       api.updateCounter(id, body),
     onMutate: async ({ id, body }) => {
@@ -86,20 +93,58 @@ export function HomePage({
       }
       notify(formatError(err), 'error');
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       setEditingCounter(null);
+      void queryClient.invalidateQueries({ queryKey: ['counter', vars.id] });
+      void queryClient.invalidateQueries({ queryKey: ['counter-logs', vars.id] });
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ['counters'] });
     }
   });
 
-  const deleteM = useMutation({
-    mutationFn: (id: string) => {
-      dropCounterPending(id);
-      return api.deleteCounter(id);
+  const inlineUpdateM = useMutation({
+    mutationKey: ['counter-inline-update'],
+    mutationFn: ({ id, body }: { id: string; body: UpdateCounterRequest }) => {
+      const prev = inlineQueueRef.current.get(id) ?? Promise.resolve();
+      const next = prev
+        .catch(() => undefined)
+        .then(() => api.updateCounter(id, body));
+      inlineQueueRef.current.set(id, next);
+      return next.finally(() => {
+        if (inlineQueueRef.current.get(id) === next) {
+          inlineQueueRef.current.delete(id);
+        }
+      });
     },
+    onMutate: async ({ id, body }) => {
+      await queryClient.cancelQueries({ queryKey: ['counters'] });
+      queryClient.setQueryData<ListCountersResponse>(['counters'], (prev) => {
+        if (!prev) return prev;
+        return {
+          counters: prev.counters.map((item) =>
+            item.id === id ? { ...item, ...body } : item
+          )
+        };
+      });
+    },
+    onError: (err) => {
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      notify(formatError(err), 'error');
+    },
+    onSettled: (_data, _err, vars) => {
+      if (queryClient.isMutating({ mutationKey: ['counter-inline-update'] }) <= 1) {
+        void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ['counter', vars.id] });
+    }
+  });
+
+  const deleteM = useMutation({
+    mutationFn: (id: string) => api.deleteCounter(id),
     onSuccess: (_data, id) => {
+      markCounterDeleted(id);
+      dropCounterPending(id);
       setEditingCounter(null);
       queryClient.setQueryData<ListCountersResponse>(['counters'], (prev) =>
         prev ? { counters: prev.counters.filter((c) => c.id !== id) } : prev
@@ -121,12 +166,14 @@ export function HomePage({
       const res = await api.undoCounter(id);
       return { cancelledLocally: false as const, res };
     },
-    onSuccess: (data) => {
+    onSuccess: (data, id) => {
       if (data.cancelledLocally) {
         notify('Undone last entry', 'info');
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      void queryClient.invalidateQueries({ queryKey: ['counter', id] });
+      void queryClient.invalidateQueries({ queryKey: ['counter-logs', id] });
       if (data.res.undoneLog) {
         notify('Undone last entry', 'info');
       } else {
@@ -206,19 +253,19 @@ export function HomePage({
                 summary={summary}
                 onIncrement={(amount) => enqueueIncrement(summary.id, amount)}
                 onAdjustIncrement={(nextAmount, step) =>
-                  updateM.mutate({
+                  inlineUpdateM.mutate({
                     id: summary.id,
                     body: { lastIncrementAmount: nextAmount, incrementStep: step }
                   })
                 }
                 onUpdateIncrementStep={(step) =>
-                  updateM.mutate({
+                  inlineUpdateM.mutate({
                     id: summary.id,
                     body: { incrementStep: step }
                   })
                 }
                 onToggleExpand={(isExpanded) =>
-                  updateM.mutate({
+                  inlineUpdateM.mutate({
                     id: summary.id,
                     body: { isExpanded }
                   })
@@ -251,9 +298,9 @@ export function HomePage({
         <AddEditCounterModal
           initialCounter={editingCounter}
           onClose={() => setEditingCounter(null)}
-          onUpdate={(id, body) => updateM.mutate({ id, body })}
+          onUpdate={(id, body) => editModalM.mutate({ id, body })}
           onDelete={(id) => deleteM.mutate(id)}
-          busy={updateM.isPending || deleteM.isPending}
+          busy={editModalM.isPending || deleteM.isPending}
         />
       )}
 

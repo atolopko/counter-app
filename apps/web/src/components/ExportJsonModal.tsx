@@ -1,18 +1,42 @@
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Download, Loader2 } from 'lucide-react';
 import { useMemo } from 'react';
+import { useSync } from '../context/SyncContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
 import { buildBackupFilename } from '../lib/importExport';
 import { ErrorBanner } from './ErrorBanner';
 import { ModalBackdrop } from './ModalBackdrop';
 
+function fallbackCopyText(text: string): boolean {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  } finally {
+    textarea.remove();
+  }
+  return copied;
+}
+
 export function ExportJsonModal({ onClose }: { onClose: () => void }) {
   const { notify } = useToast();
+  const { flushScope, syncStatus } = useSync();
 
   const exportQ = useQuery({
     queryKey: ['export-json'],
-    queryFn: () => api.exportJson(),
+    queryFn: async () => {
+      await flushScope().catch(() => undefined);
+      return api.exportJson();
+    },
     staleTime: 0,
     gcTime: 0,
     retry: false
@@ -26,10 +50,18 @@ export function ExportJsonModal({ onClose }: { onClose: () => void }) {
   const handleCopy = async () => {
     if (!prettyJson) return;
     try {
-      await navigator.clipboard.writeText(prettyJson);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(prettyJson);
+      } else if (!fallbackCopyText(prettyJson)) {
+        throw new Error('Clipboard unavailable');
+      }
       notify('Backup JSON copied to clipboard', 'success');
     } catch {
-      notify('Failed to copy to clipboard', 'error');
+      if (fallbackCopyText(prettyJson)) {
+        notify('Backup JSON copied to clipboard', 'success');
+      } else {
+        notify('Failed to copy to clipboard', 'error');
+      }
     }
   };
 
@@ -43,7 +75,7 @@ export function ExportJsonModal({ onClose }: { onClose: () => void }) {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify('Backup file downloaded', 'success');
   };
 
@@ -83,6 +115,12 @@ export function ExportJsonModal({ onClose }: { onClose: () => void }) {
             aria-label="Exported JSON backup"
             className="w-full h-56 rounded-xl border border-[var(--m3-outline)] bg-[var(--m3-surface)] px-3 py-2.5 font-mono text-xs text-[var(--m3-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] resize-none"
           />
+        )}
+
+        {exportQ.isSuccess && syncStatus.state === 'unsaved' && (
+          <p className="text-xs rounded-xl px-3 py-2 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+            Some local increments are still unsaved and may not be included in this backup.
+          </p>
         )}
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">

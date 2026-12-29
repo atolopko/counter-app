@@ -19,6 +19,62 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
+const memoryFallbackMap = new Map<string, string>();
+let forceMemoryFallback = false;
+
+const memoryStorage: StorageLike = {
+  getItem: (key) => memoryFallbackMap.get(key) ?? null,
+  setItem: (key, value) => {
+    memoryFallbackMap.set(key, value);
+  }
+};
+
+export function getSafeLocalStorage(): StorageLike {
+  if (forceMemoryFallback || typeof window === 'undefined') {
+    return memoryStorage;
+  }
+
+  try {
+    const storage = window.localStorage;
+    if (!storage) {
+      return memoryStorage;
+    }
+    return {
+      getItem: (key: string) => {
+        if (forceMemoryFallback) {
+          return memoryStorage.getItem(key);
+        }
+        try {
+          return storage.getItem(key);
+        } catch {
+          forceMemoryFallback = true;
+          return memoryStorage.getItem(key);
+        }
+      },
+      setItem: (key: string, value: string) => {
+        if (forceMemoryFallback) {
+          memoryStorage.setItem(key, value);
+          return;
+        }
+        try {
+          storage.setItem(key, value);
+        } catch {
+          forceMemoryFallback = true;
+          memoryStorage.setItem(key, value);
+        }
+      }
+    };
+  } catch {
+    forceMemoryFallback = true;
+    return memoryStorage;
+  }
+}
+
+export function resetSafeLocalStorageFallbackForTest(): void {
+  forceMemoryFallback = false;
+  memoryFallbackMap.clear();
+}
+
 export type SyncErrorKind = 'retryable' | 'auth_pause' | 'permanent';
 
 export function buildSyncScopeKey(origin: string, authMode: string, email: string): string {
@@ -59,8 +115,13 @@ export function readOutbox(storage: StorageLike): PendingIncrement[] {
   }
 }
 
-export function writeOutbox(storage: StorageLike, items: PendingIncrement[]): void {
-  storage.setItem(PENDING_OUTBOX_STORAGE_KEY, JSON.stringify(items));
+export function writeOutbox(storage: StorageLike, items: PendingIncrement[]): boolean {
+  try {
+    storage.setItem(PENDING_OUTBOX_STORAGE_KEY, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function enqueuePendingIncrement(
@@ -171,7 +232,6 @@ export function overlayPendingOnCounters(
     }
 
     let currentCount = counter.currentCount;
-    let lastIncrementAmount = counter.lastIncrementAmount;
     let addedToday = counter.addedToday;
     let addedThisWeek = counter.addedThisWeek;
     let addedThisMonth = counter.addedThisMonth;
@@ -182,9 +242,6 @@ export function overlayPendingOnCounters(
       const delta = item.amount;
       const ts = item.timestampMs;
       currentCount += delta;
-      if (delta > 0) {
-        lastIncrementAmount = delta;
-      }
       if (ts >= boundaries.dayStartMs) addedToday += delta;
       if (ts >= boundaries.weekStartMs) addedThisWeek += delta;
       if (ts >= boundaries.monthStartMs) addedThisMonth += delta;
@@ -206,7 +263,6 @@ export function overlayPendingOnCounters(
     return {
       ...counter,
       currentCount,
-      lastIncrementAmount,
       addedToday,
       addedThisWeek,
       addedThisMonth,

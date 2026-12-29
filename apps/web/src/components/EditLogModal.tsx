@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { fromDateTimeLocalValue, toDateTimeLocalValue } from '../lib/dateHelpers';
 import { parseSignedInt } from '../lib/stepInput';
-import type { EventLogDto } from '../lib/types';
+import type { EventLogDto, UpdateEventLogRequest } from '../lib/types';
 import { ModalBackdrop } from './ModalBackdrop';
 
 export function EditLogModal({
@@ -14,16 +14,19 @@ export function EditLogModal({
 }: {
   log: EventLogDto;
   onClose: () => void;
-  onSave: (patch: { amountChanged: number; timestampMs: number }) => Promise<void> | void;
+  onSave: (patch: UpdateEventLogRequest) => Promise<void> | void;
   onDelete: () => Promise<void> | void;
   isSaving?: boolean;
   isDeleting?: boolean;
 }) {
-  const [amountInput, setAmountInput] = useState(() => String(log.amountChanged));
-  const [timestampInput, setTimestampInput] = useState(() =>
-    toDateTimeLocalValue(log.timestampMs)
+  const initialTimestampInput = useMemo(
+    () => toDateTimeLocalValue(log.timestampMs),
+    [log.timestampMs]
   );
-  const [error, setError] = useState<string | null>(null);
+  const [amountInput, setAmountInput] = useState(() => String(log.amountChanged));
+  const [timestampInput, setTimestampInput] = useState(initialTimestampInput);
+  const [amountError, setAmountError] = useState<string | null>(null);
+  const [timestampError, setTimestampError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const busy = isSaving || isDeleting;
@@ -33,22 +36,43 @@ export function EditLogModal({
     if (busy) return;
 
     const parsedAmount = parseSignedInt(amountInput);
-    if (parsedAmount === null) {
-      setError('Enter a valid integer for Amount Changed.');
+    const nextAmountError =
+      parsedAmount === null ? 'Enter a valid integer for Amount Changed.' : null;
+
+    const timestampUnchanged = timestampInput.trim() === initialTimestampInput;
+    const parsedTimestampMs = timestampUnchanged
+      ? undefined
+      : fromDateTimeLocalValue(timestampInput);
+    const nextTimestampError =
+      !timestampUnchanged && parsedTimestampMs === null
+        ? 'Enter a valid local date and time.'
+        : null;
+
+    setAmountError(nextAmountError);
+    setTimestampError(nextTimestampError);
+    if (nextAmountError || nextTimestampError || parsedAmount === null) {
       return;
     }
 
-    const parsedTimestampMs = fromDateTimeLocalValue(timestampInput);
-    if (parsedTimestampMs === null) {
-      setError('Enter a valid local date and time.');
-      return;
+    const patch: UpdateEventLogRequest = { amountChanged: parsedAmount };
+    if (parsedTimestampMs !== undefined && parsedTimestampMs !== null) {
+      patch.timestampMs = parsedTimestampMs;
     }
 
-    setError(null);
-    await onSave({
-      amountChanged: parsedAmount,
-      timestampMs: parsedTimestampMs
-    });
+    try {
+      await onSave(patch);
+    } catch {
+      // Parent mutation handles error notification; avoid unhandled rejection.
+    }
+  };
+
+  const handleDelete = async () => {
+    if (busy) return;
+    try {
+      await onDelete();
+    } catch {
+      // Parent mutation handles error notification; avoid unhandled rejection.
+    }
   };
 
   return (
@@ -73,15 +97,19 @@ export function EditLogModal({
           <input
             id="edit-log-amount"
             type="text"
-            inputMode="numeric"
             value={amountInput}
             onChange={(e) => {
               setAmountInput(e.target.value);
-              if (error) setError(null);
+              if (amountError) setAmountError(null);
             }}
             disabled={busy}
             className="w-full rounded-xl px-3.5 py-2.5 text-sm bg-[var(--m3-surface)] border border-[var(--m3-outline-variant)] focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] tabular-nums"
           />
+          {amountError && (
+            <p role="alert" className="text-xs font-medium text-[var(--m3-error)] mt-1">
+              {amountError}
+            </p>
+          )}
         </div>
 
         <div>
@@ -97,18 +125,17 @@ export function EditLogModal({
             value={timestampInput}
             onChange={(e) => {
               setTimestampInput(e.target.value);
-              if (error) setError(null);
+              if (timestampError) setTimestampError(null);
             }}
             disabled={busy}
             className="w-full rounded-xl px-3.5 py-2.5 text-sm bg-[var(--m3-surface)] border border-[var(--m3-outline-variant)] focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] tabular-nums"
           />
+          {timestampError && (
+            <p role="alert" className="text-xs font-medium text-[var(--m3-error)] mt-1">
+              {timestampError}
+            </p>
+          )}
         </div>
-
-        {error && (
-          <p role="alert" className="text-xs font-medium text-[var(--m3-error)]">
-            {error}
-          </p>
-        )}
 
         <div className="flex justify-end gap-2 pt-1">
           <button
@@ -154,7 +181,7 @@ export function EditLogModal({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void onDelete()}
+                onClick={() => void handleDelete()}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--m3-error)] text-white hover:opacity-90 disabled:opacity-50 cursor-pointer transition"
               >
                 {isDeleting ? 'Deleting...' : 'Yes, Delete'}

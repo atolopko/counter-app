@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { setAuthHeaderProvider } from '../lib/api';
@@ -22,14 +22,39 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 const DEV_EMAIL_STORAGE_KEY = 'counter_app_dev_email';
 
+function safeGetDevEmail(): string | null {
+  try {
+    return localStorage.getItem(DEV_EMAIL_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetDevEmail(email: string): void {
+  try {
+    localStorage.setItem(DEV_EMAIL_STORAGE_KEY, email);
+  } catch {
+    // Ignore storage errors (e.g., SecurityError / QuotaExceededError)
+  }
+}
+
+function safeRemoveDevEmail(): void {
+  try {
+    localStorage.removeItem(DEV_EMAIL_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const mode: WebAuthMode = import.meta.env.VITE_AUTH_MODE === 'dev' ? 'dev' : 'firebase';
   const [fbUser, setFbUser] = useState<User | null>(null);
+  const prevFbUidRef = useRef<string | null>(null);
   const [devEmail, setDevEmail] = useState<string | null>(() => {
     if (mode !== 'dev') return null;
     return (
-      localStorage.getItem(DEV_EMAIL_STORAGE_KEY) ||
+      safeGetDevEmail() ||
       import.meta.env.VITE_DEV_DEFAULT_EMAIL ||
       'atolopko@gmail.com'
     );
@@ -53,16 +78,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const unsub = onAuthStateChanged(firebaseAuth, (user) => {
+      const nextUid = user?.uid ?? null;
+      if (prevFbUidRef.current !== null && prevFbUidRef.current !== nextUid) {
+        queryClient.clear();
+      }
+      prevFbUidRef.current = nextUid;
       setFbUser(user);
-      setAuthHeaderProvider(async (): Promise<Record<string, string>> => {
+      setAuthHeaderProvider(async (forceRefresh?: boolean): Promise<Record<string, string>> => {
         if (!user) return {};
-        const token = await user.getIdToken();
+        const token = await user.getIdToken(Boolean(forceRefresh));
         return { Authorization: `Bearer ${token}` };
       });
       setLoading(false);
     });
     return unsub;
-  }, [mode, devEmail]);
+  }, [mode, devEmail, queryClient]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -86,17 +116,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       signInDev: (email: string) => {
         const clean = email.trim().toLowerCase();
-        localStorage.setItem(DEV_EMAIL_STORAGE_KEY, clean);
+        safeSetDevEmail(clean);
+        setAuthHeaderProvider(async (): Promise<Record<string, string>> =>
+          clean ? { 'X-Dev-User-Email': clean } : {}
+        );
         setDevEmail(clean);
       },
       logout: async () => {
-        queryClient.clear();
+        setAuthHeaderProvider(async () => ({}));
+        await queryClient.cancelQueries();
         if (mode === 'dev') {
-          localStorage.removeItem(DEV_EMAIL_STORAGE_KEY);
+          safeRemoveDevEmail();
           setDevEmail(null);
         } else {
+          prevFbUidRef.current = null;
           await signOut(firebaseAuth);
         }
+        queryClient.clear();
       }
     }),
     [mode, loading, devEmail, fbUser, error, queryClient]

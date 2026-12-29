@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EditLogModal } from '../components/EditLogModal';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { GroupedLogRow } from '../components/GroupedLogRow';
@@ -15,7 +15,11 @@ import {
   computeHistoryWindow,
   type HistoryRange
 } from '../lib/historyWindow';
-import type { EventLogDto } from '../lib/types';
+import type { EventLogDto, UpdateEventLogRequest } from '../lib/types';
+
+function getLocalDayKey(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
 
 function formatError(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -37,6 +41,18 @@ export function CounterLogsPage({
   const [range, setRange] = useState<HistoryRange>('DAY');
   const [windowOffset, setWindowOffset] = useState(0);
   const [editingLog, setEditingLog] = useState<EventLogDto | null>(null);
+  const [todayDate, setTodayDate] = useState(() => new Date());
+
+  useEffect(() => {
+    const syncToday = () => {
+      const now = new Date();
+      setTodayDate((prev) =>
+        getLocalDayKey(prev) === getLocalDayKey(now) ? prev : now
+      );
+    };
+    window.addEventListener('focus', syncToday);
+    return () => window.removeEventListener('focus', syncToday);
+  }, []);
 
   const counterQ = useQuery({
     queryKey: ['counter', counterId],
@@ -46,7 +62,8 @@ export function CounterLogsPage({
       }
       return api.getCounter(counterId, computePeriodBoundaries());
     },
-    staleTime: 15_000
+    staleTime: 15_000,
+    refetchOnMount: 'always'
   });
 
   const logsQ = useQuery({
@@ -57,7 +74,8 @@ export function CounterLogsPage({
       }
       return api.listCounterLogs(counterId);
     },
-    staleTime: 10_000
+    staleTime: 10_000,
+    refetchOnMount: 'always'
   });
 
   const invalidateRelated = async () => {
@@ -74,7 +92,7 @@ export function CounterLogsPage({
       patch
     }: {
       logId: string;
-      patch: { amountChanged: number; timestampMs: number };
+      patch: UpdateEventLogRequest;
     }) => api.updateCounterLog(counterId, logId, patch),
     onSuccess: async () => {
       setEditingLog(null);
@@ -104,14 +122,18 @@ export function CounterLogsPage({
   };
 
   const handleRefresh = () => {
+    const now = new Date();
+    setTodayDate((prev) =>
+      getLocalDayKey(prev) === getLocalDayKey(now) ? prev : now
+    );
     void Promise.all([counterQ.refetch(), logsQ.refetch()]);
   };
 
   const isRefreshing = counterQ.isFetching || logsQ.isFetching;
 
   const historyWindow = useMemo(
-    () => computeHistoryWindow(range, new Date(), windowOffset),
-    [range, windowOffset]
+    () => computeHistoryWindow(range, todayDate, windowOffset),
+    [range, todayDate, windowOffset]
   );
 
   const aggregation = useMemo(
@@ -125,7 +147,7 @@ export function CounterLogsPage({
       : aggregation.groupedLogRows.length === 0;
 
   return (
-    <div className="min-h-screen bg-[var(--m3-bg)] text-[var(--m3-on-surface)] flex flex-col">
+    <div className="flex-1 bg-[var(--m3-bg)] text-[var(--m3-on-surface)] flex flex-col">
       <header className="sticky top-0 z-20 h-14 bg-[var(--m3-surface)]/95 backdrop-blur border-b border-[var(--m3-outline-variant)]/40">
         <div className="max-w-2xl mx-auto h-full px-4 flex items-center justify-between gap-3">
           <button
@@ -203,7 +225,11 @@ export function CounterLogsPage({
                     log={log}
                     onEdit={setEditingLog}
                     onDelete={async (logId) => {
-                      await deleteMutation.mutateAsync(logId);
+                      try {
+                        await deleteMutation.mutateAsync(logId);
+                      } catch {
+                        // Error toast handled by deleteMutation.onError
+                      }
                     }}
                     isDeleting={deleteMutation.isPending}
                   />

@@ -33,7 +33,7 @@ export class ApiError extends Error {
   }
 }
 
-export type AuthHeaderProvider = () => Promise<Record<string, string>>;
+export type AuthHeaderProvider = (forceRefresh?: boolean) => Promise<Record<string, string>>;
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
@@ -58,9 +58,10 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  hasRetriedAuth = false
 ): Promise<T> {
-  const authHeaders = await headerProvider();
+  const authHeaders = await headerProvider(hasRetriedAuth);
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: {
@@ -70,6 +71,10 @@ async function request<T>(
     },
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
+
+  if (res.status === 401 && !hasRetriedAuth) {
+    return request<T>(method, path, body, extraHeaders, true);
+  }
 
   if (res.status === 204) {
     return undefined as T;
