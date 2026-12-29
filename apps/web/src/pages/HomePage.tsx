@@ -1,0 +1,252 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BarChart3, Loader2, Plus, Upload } from 'lucide-react';
+import { useState } from 'react';
+import { AddEditCounterModal } from '../components/AddEditCounterModal';
+import { CounterCard } from '../components/CounterCard';
+import { ErrorBanner } from '../components/ErrorBanner';
+import { FabMenu } from '../components/FabMenu';
+import { useToast } from '../context/ToastContext';
+import { api } from '../lib/api';
+import { computePeriodBoundaries } from '../lib/dateHelpers';
+import type {
+  CounterDto,
+  CreateCounterRequest,
+  ListCountersResponse,
+  UpdateCounterRequest
+} from '../lib/types';
+
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
+}
+
+export function HomePage({
+  onNavigateToLogs
+}: {
+  onNavigateToLogs: (counterId: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const { notify } = useToast();
+
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCounter, setEditingCounter] = useState<CounterDto | null>(null);
+  const [errorDismissed, setErrorDismissed] = useState(false);
+
+  const countersQ = useQuery({
+    queryKey: ['counters'],
+    queryFn: async () => {
+      setErrorDismissed(false);
+      return api.listCounters(computePeriodBoundaries());
+    },
+    staleTime: 15_000
+  });
+
+  const createM = useMutation({
+    mutationFn: (body: CreateCounterRequest) => api.createCounter(body),
+    onSuccess: () => {
+      setShowAddModal(false);
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      notify('Counter created', 'success');
+    },
+    onError: (err) => {
+      notify(formatError(err), 'error');
+    }
+  });
+
+  const updateM = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: UpdateCounterRequest }) =>
+      api.updateCounter(id, body),
+    onMutate: async ({ id, body }) => {
+      await queryClient.cancelQueries({ queryKey: ['counters'] });
+      const previous = queryClient.getQueryData<ListCountersResponse>(['counters']);
+      if (previous) {
+        queryClient.setQueryData<ListCountersResponse>(['counters'], {
+          counters: previous.counters.map((item) =>
+            item.id === id ? { ...item, ...body } : item
+          )
+        });
+      }
+      return { previous };
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(['counters'], context.previous);
+      }
+      notify(formatError(err), 'error');
+    },
+    onSuccess: () => {
+      setEditingCounter(null);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+    }
+  });
+
+  const deleteM = useMutation({
+    mutationFn: (id: string) => api.deleteCounter(id),
+    onSuccess: (_data, id) => {
+      setEditingCounter(null);
+      queryClient.setQueryData<ListCountersResponse>(['counters'], (prev) =>
+        prev ? { counters: prev.counters.filter((c) => c.id !== id) } : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      notify('Counter deleted', 'success');
+    },
+    onError: (err) => {
+      notify(formatError(err), 'error');
+    }
+  });
+
+  const incrementM = useMutation({
+    mutationFn: ({ id, amount }: { id: string; amount: number }) =>
+      api.incrementCounter(id, { amount, timestampMs: Date.now() }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+    },
+    onError: (err) => {
+      notify(formatError(err), 'error');
+    }
+  });
+
+  const undoM = useMutation({
+    mutationFn: (id: string) => api.undoCounter(id),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['counters'] });
+      if (res.undoneLog) {
+        notify('Undone last entry', 'info');
+      } else {
+        notify('No entries to undo', 'info');
+      }
+    },
+    onError: (err) => {
+      notify(formatError(err), 'error');
+    }
+  });
+
+  const counters = countersQ.data?.counters ?? [];
+  const isInitialLoading = countersQ.isLoading && counters.length === 0;
+  const isBackgroundRefreshing = countersQ.isFetching && counters.length > 0;
+
+  const handleImportPlaceholder = () => {
+    notify('JSON backup import will be available soon.', 'info');
+  };
+
+  const handleExportPlaceholder = () => {
+    notify('JSON backup export will be available soon.', 'info');
+  };
+
+  return (
+    <main className="flex-1 w-full flex flex-col">
+      {isBackgroundRefreshing && (
+        <div className="w-full h-0.5 bg-[var(--m3-primary-container)] overflow-hidden">
+          <div className="h-full w-1/3 bg-[var(--m3-primary)] animate-pulse" />
+        </div>
+      )}
+
+      <div className="max-w-2xl w-full mx-auto px-4 py-4 pb-24 flex-1 flex flex-col">
+        {countersQ.isError && !errorDismissed && (
+          <div className="mb-3">
+            <ErrorBanner
+              message={formatError(countersQ.error)}
+              onRetry={() => void countersQ.refetch()}
+              onDismiss={() => setErrorDismissed(true)}
+            />
+          </div>
+        )}
+
+        {isInitialLoading ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 py-16 text-[var(--m3-on-surface-variant)]">
+            <Loader2 className="w-8 h-8 animate-spin text-[var(--m3-primary)]" />
+            <p className="text-sm font-medium">Loading counters...</p>
+          </div>
+        ) : counters.length === 0 && !countersQ.isError ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-4 py-16">
+            <BarChart3 className="w-16 h-16 text-[var(--m3-primary)]/60 mb-4" />
+            <h2 className="text-2xl font-semibold text-[var(--m3-on-surface)] mb-1">
+              Ready to count?
+            </h2>
+            <p className="text-sm text-[var(--m3-on-surface-variant)] mb-8 max-w-xs">
+              Create your first counter to start tracking.
+            </p>
+            <div className="w-full max-w-xs space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="w-full py-2.5 px-4 rounded-xl bg-[var(--m3-primary)] hover:bg-[var(--m3-primary-hover)] text-[var(--m3-on-primary)] text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create First Counter</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleImportPlaceholder}
+                className="w-full py-2.5 px-4 rounded-xl border border-[var(--m3-outline)] text-[var(--m3-primary)] hover:bg-[var(--m3-surface-elevated)] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Import JSON Backup</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {counters.map((summary) => (
+              <CounterCard
+                key={summary.id}
+                summary={summary}
+                onIncrement={(amount) => incrementM.mutate({ id: summary.id, amount })}
+                onAdjustIncrement={(nextAmount, step) =>
+                  updateM.mutate({
+                    id: summary.id,
+                    body: { lastIncrementAmount: nextAmount, incrementStep: step }
+                  })
+                }
+                onUpdateIncrementStep={(step) =>
+                  updateM.mutate({
+                    id: summary.id,
+                    body: { incrementStep: step }
+                  })
+                }
+                onToggleExpand={(isExpanded) =>
+                  updateM.mutate({
+                    id: summary.id,
+                    body: { isExpanded }
+                  })
+                }
+                onUndo={() => undoM.mutate(summary.id)}
+                onEdit={() => setEditingCounter(summary)}
+                onViewHistory={() => onNavigateToLogs(summary.id)}
+                isBusy={
+                  (incrementM.isPending && incrementM.variables?.id === summary.id) ||
+                  (undoM.isPending && undoM.variables === summary.id)
+                }
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <FabMenu
+        onNewCounter={() => setShowAddModal(true)}
+        onImportJson={handleImportPlaceholder}
+        onExportJson={handleExportPlaceholder}
+      />
+
+      {showAddModal && (
+        <AddEditCounterModal
+          onClose={() => setShowAddModal(false)}
+          onCreate={(body) => createM.mutate(body)}
+          busy={createM.isPending}
+        />
+      )}
+
+      {editingCounter && (
+        <AddEditCounterModal
+          initialCounter={editingCounter}
+          onClose={() => setEditingCounter(null)}
+          onUpdate={(id, body) => updateM.mutate({ id, body })}
+          onDelete={(id) => deleteM.mutate(id)}
+          busy={updateM.isPending || deleteM.isPending}
+        />
+      )}
+    </main>
+  );
+}
