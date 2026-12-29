@@ -1,0 +1,33 @@
+# AGENTS.md — Count It! Repository Guidelines
+
+## Client Parity (Android & Web)
+
+- **Keep Android (`apps/android/`) and Web (`apps/web/`) functionally equivalent.** Both clients must support the same user-facing features, workflows, validation rules, goal progress semantics and `GoalColors`, History bucketing/charting math (`Added` anchored at `minY = 0`, `Total` anchored at `minY = openingCount`, goal reference lines), lossless JSON backup/restore (`schemaVersion: 1`), offline/optimistic increment behavior, and admin allowlist management.
+- Whenever a user-facing feature, behavioral change, or polish fix is made on one client, apply the equivalent change to the other client in the same release (or create a linked parity issue in the same milestone so neither client drifts).
+- Treat `packages/shared/` (`@counter-app/shared`) and the Fastify API (`apps/api/`) as the single source of truth for DTOs, validation schemas, and server contracts.
+
+## Shared Versioning
+
+- **Android and Web must share the same semantic release version** (`X.Y.Z`) and release under a single shared milestone and annotated git tag (`vX.Y.Z`).
+- Do not version Android and Web independently. When cutting or bumping a release (for example, `v2.2.0`), update versions in lockstep across:
+  - `apps/android/app/build.gradle.kts` (`versionName = "X.Y.Z"`, incrementing `versionCode`)
+  - `apps/web/package.json` (`"version": "X.Y.Z"`)
+  - Shared release tag (`vX.Y.Z`) and release notes / docs
+
+## Monorepo Layout & Standard Checks
+
+- `packages/shared/` — `@counter-app/shared` (Zod schemas & TypeScript DTOs)
+- `apps/api/` — `@counter-app/api` (Fastify 5 REST API, Neon/PGlite DB, SQL migrations)
+- `apps/web/` — `@counter-app/web` (React 19 + Vite + Tailwind CSS v4 + TanStack Query v5 + Firebase Auth/Hosting)
+- `apps/android/` — Native Kotlin + Jetpack Compose (Material 3) Android app
+- `docs/` — Technical specifications (`docs/tech_spec.md`, `docs/web_app_tech_spec.md`)
+
+### Verification Commands
+- **TypeScript workspaces (`shared`, `api`, `web`)**:
+  ```bash
+  npm run build && npm run typecheck && npm test
+  ```
+- **Android**:
+  ```bash
+  cd apps/android && ./gradlew testDebugUnitTest
+  ```
