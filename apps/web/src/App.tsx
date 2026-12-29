@@ -2,10 +2,14 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
 import { NonProdBanner } from './components/NonProdBanner';
 import { SignInScreen } from './components/SignInScreen';
+import { SyncStatusButton } from './components/SyncStatusButton';
 import { TopBar } from './components/TopBar';
 import { useAuth } from './context/AuthContext';
+import { SyncProvider, useSync } from './context/SyncContext';
 import { ApiError, api } from './lib/api';
+import { buildSyncScopeKey } from './lib/pendingOutbox';
 import { buildLogsPath, parseAppRoute, type AppRoute } from './lib/route';
+import type { WebUserDto } from './lib/types';
 import { CounterLogsPage } from './pages/CounterLogsPage';
 import { HomePage } from './pages/HomePage';
 
@@ -81,12 +85,45 @@ export function App() {
   }
 
   const { user } = meQ.data;
+  const scopeKey = buildSyncScopeKey(window.location.origin, auth.mode, user.email);
+
+  return (
+    <SyncProvider key={scopeKey} scopeKey={scopeKey}>
+      <AuthenticatedShell
+        user={user}
+        route={route}
+        isCountersFetching={isCountersFetching}
+        onRefresh={() => void queryClient.invalidateQueries({ queryKey: ['counters'] })}
+        onSignOut={() => void auth.logout()}
+        onNavigateTo={navigateTo}
+      />
+    </SyncProvider>
+  );
+}
+
+function AuthenticatedShell({
+  user,
+  route,
+  isCountersFetching,
+  onRefresh,
+  onSignOut,
+  onNavigateTo
+}: {
+  user: WebUserDto;
+  route: AppRoute;
+  isCountersFetching: number;
+  onRefresh: () => void;
+  onSignOut: () => void;
+  onNavigateTo: (path: string) => void;
+}) {
+  const { flushScope, retrySync } = useSync();
 
   if (route.page === 'logs') {
     return (
       <CounterLogsPage
         counterId={route.counterId}
-        onBack={() => navigateTo('/')}
+        onBack={() => onNavigateTo('/')}
+        beforeLoadFlush={flushScope}
       />
     );
   }
@@ -96,15 +133,19 @@ export function App() {
       <TopBar
         user={user}
         isRefreshing={isCountersFetching > 0}
-        onRefresh={() => void queryClient.invalidateQueries({ queryKey: ['counters'] })}
-        onSignOut={() => void auth.logout()}
+        syncStatusSlot={<SyncStatusButton />}
+        onRefresh={() => {
+          retrySync();
+          onRefresh();
+        }}
+        onSignOut={onSignOut}
       />
 
       <NonProdBanner />
 
       <HomePage
         onNavigateToLogs={(counterId) => {
-          navigateTo(buildLogsPath(counterId));
+          onNavigateTo(buildLogsPath(counterId));
         }}
       />
     </div>

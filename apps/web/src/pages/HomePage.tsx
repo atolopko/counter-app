@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart3, Loader2, Plus, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AddEditCounterModal } from '../components/AddEditCounterModal';
 import { CounterCard } from '../components/CounterCard';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ExportJsonModal } from '../components/ExportJsonModal';
 import { FabMenu } from '../components/FabMenu';
 import { ImportJsonModal, ImportResultModal } from '../components/ImportJsonModal';
+import { useSync } from '../context/SyncContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
 import { computePeriodBoundaries } from '../lib/dateHelpers';
@@ -30,6 +31,8 @@ export function HomePage({
 }) {
   const queryClient = useQueryClient();
   const { notify } = useToast();
+  const { enqueueIncrement, cancelOrFlushBeforeUndo, dropCounterPending, overlayCounters } =
+    useSync();
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCounter, setEditingCounter] = useState<CounterDto | null>(null);
@@ -92,7 +95,10 @@ export function HomePage({
   });
 
   const deleteM = useMutation({
-    mutationFn: (id: string) => api.deleteCounter(id),
+    mutationFn: (id: string) => {
+      dropCounterPending(id);
+      return api.deleteCounter(id);
+    },
     onSuccess: (_data, id) => {
       setEditingCounter(null);
       queryClient.setQueryData<ListCountersResponse>(['counters'], (prev) =>
@@ -106,22 +112,22 @@ export function HomePage({
     }
   });
 
-  const incrementM = useMutation({
-    mutationFn: ({ id, amount }: { id: string; amount: number }) =>
-      api.incrementCounter(id, { amount, timestampMs: Date.now() }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['counters'] });
-    },
-    onError: (err) => {
-      notify(formatError(err), 'error');
-    }
-  });
-
   const undoM = useMutation({
-    mutationFn: (id: string) => api.undoCounter(id),
-    onSuccess: (res) => {
+    mutationFn: async (id: string) => {
+      const outcome = await cancelOrFlushBeforeUndo(id);
+      if (outcome === 'cancelled_local') {
+        return { cancelledLocally: true as const };
+      }
+      const res = await api.undoCounter(id);
+      return { cancelledLocally: false as const, res };
+    },
+    onSuccess: (data) => {
+      if (data.cancelledLocally) {
+        notify('Undone last entry', 'info');
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: ['counters'] });
-      if (res.undoneLog) {
+      if (data.res.undoneLog) {
         notify('Undone last entry', 'info');
       } else {
         notify('No entries to undo', 'info');
@@ -132,7 +138,11 @@ export function HomePage({
     }
   });
 
-  const counters = countersQ.data?.counters ?? [];
+  const serverCounters = countersQ.data?.counters ?? [];
+  const counters = useMemo(
+    () => overlayCounters(serverCounters),
+    [overlayCounters, serverCounters]
+  );
   const isInitialLoading = countersQ.isLoading && counters.length === 0;
   const isBackgroundRefreshing = countersQ.isFetching && counters.length > 0;
 
@@ -194,7 +204,7 @@ export function HomePage({
               <CounterCard
                 key={summary.id}
                 summary={summary}
-                onIncrement={(amount) => incrementM.mutate({ id: summary.id, amount })}
+                onIncrement={(amount) => enqueueIncrement(summary.id, amount)}
                 onAdjustIncrement={(nextAmount, step) =>
                   updateM.mutate({
                     id: summary.id,
@@ -216,10 +226,7 @@ export function HomePage({
                 onUndo={() => undoM.mutate(summary.id)}
                 onEdit={() => setEditingCounter(summary)}
                 onViewHistory={() => onNavigateToLogs(summary.id)}
-                isBusy={
-                  (incrementM.isPending && incrementM.variables?.id === summary.id) ||
-                  (undoM.isPending && undoM.variables === summary.id)
-                }
+                isBusy={undoM.isPending && undoM.variables === summary.id}
               />
             ))}
           </div>

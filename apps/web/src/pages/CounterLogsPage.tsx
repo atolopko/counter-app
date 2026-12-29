@@ -40,7 +40,12 @@ export function CounterLogsPage({
 
   const counterQ = useQuery({
     queryKey: ['counter', counterId],
-    queryFn: () => api.getCounter(counterId, computePeriodBoundaries()),
+    queryFn: async () => {
+      if (beforeLoadFlush) {
+        await beforeLoadFlush().catch(() => undefined);
+      }
+      return api.getCounter(counterId, computePeriodBoundaries());
+    },
     staleTime: 15_000
   });
 
