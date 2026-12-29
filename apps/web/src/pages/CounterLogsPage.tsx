@@ -4,12 +4,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { EditLogModal } from '../components/EditLogModal';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { GroupedLogRow } from '../components/GroupedLogRow';
+import { HistoryChart } from '../components/HistoryChart';
 import { HistoryRangeSelector } from '../components/HistoryRangeSelector';
 import { LogRow } from '../components/LogRow';
 import { TimeWindowNav } from '../components/TimeWindowNav';
 import { useToast } from '../context/ToastContext';
 import { ApiError, api } from '../lib/api';
 import { computePeriodBoundaries } from '../lib/dateHelpers';
+import {
+  buildGoalLines,
+  type ChartBucketPoint,
+  type ChartMode
+} from '../lib/historyChart';
 import {
   aggregateHistoryWindow,
   computeHistoryWindow,
@@ -38,7 +44,8 @@ export function CounterLogsPage({
   const queryClient = useQueryClient();
   const { notify } = useToast();
 
-  const [range, setRange] = useState<HistoryRange>('DAY');
+  const [range, setRange] = useState<HistoryRange>('WEEK');
+  const [chartMode, setChartMode] = useState<ChartMode>('DELTA');
   const [windowOffset, setWindowOffset] = useState(0);
   const [editingLog, setEditingLog] = useState<EventLogDto | null>(null);
   const [todayDate, setTodayDate] = useState(() => new Date());
@@ -141,6 +148,32 @@ export function CounterLogsPage({
     [logsQ.data?.logs, historyWindow]
   );
 
+  const chartPoints = useMemo<ChartBucketPoint[]>(
+    () =>
+      aggregation.buckets.map((bucket) => ({
+        label: bucket.axisLabel,
+        periodLabel: bucket.periodLabel,
+        delta: bucket.delta,
+        cumulative: bucket.closingCount
+      })),
+    [aggregation.buckets]
+  );
+
+  const goalLines = useMemo(
+    () =>
+      buildGoalLines(
+        counterQ.data,
+        logsQ.data?.logs ?? [],
+        historyWindow,
+        chartMode
+      ),
+    [counterQ.data, logsQ.data?.logs, historyWindow, chartMode]
+  );
+
+  const hasNoWindowData =
+    chartPoints.length === 0 ||
+    (aggregation.windowLogs.length === 0 && aggregation.openingCount === 0);
+
   const isEmpty =
     range === 'DAY'
       ? aggregation.windowLogs.length === 0
@@ -207,6 +240,16 @@ export function CounterLogsPage({
           </div>
         ) : (
           <>
+            <section className="mb-4 pb-4 border-b border-[var(--m3-outline-variant)]/50">
+              <HistoryChart
+                points={hasNoWindowData ? [] : chartPoints}
+                mode={chartMode}
+                onModeChange={setChartMode}
+                openingCount={aggregation.openingCount}
+                goalLines={goalLines}
+              />
+            </section>
+
             {range !== 'DAY' && (
               <p className="text-xs text-[var(--m3-on-surface-variant)] mb-3">
                 Switch to Day view to edit or delete individual entries.
