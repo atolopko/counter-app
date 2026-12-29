@@ -4,24 +4,26 @@ export function ModalBackdrop({
   children,
   onClose,
   busy = false,
+  disableEscape = false,
   ariaLabelledBy,
   maxWidthClass = 'max-w-md'
 }: {
   children: React.ReactNode;
   onClose: () => void;
   busy?: boolean;
+  disableEscape?: boolean;
   ariaLabelledBy?: string;
   maxWidthClass?: string;
 }) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
+      if (e.key === 'Escape' && !busy && !disableEscape) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [busy, onClose]);
+  }, [busy, disableEscape, onClose]);
 
   return (
     <div

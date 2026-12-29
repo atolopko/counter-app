@@ -91,7 +91,6 @@ export function StepControl({
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
-              commitStepEdit();
               e.currentTarget.blur();
             }
           }}

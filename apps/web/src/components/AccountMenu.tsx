@@ -121,7 +121,7 @@ export function AccountMenu({
       )}
     </div>
 
-      {user.isAdmin && (
+      {user.isAdmin && adminModalOpen && (
         <AdminUsersModal
           open={adminModalOpen}
           currentUser={user}

@@ -151,6 +151,7 @@ export function AddEditCounterModal({
       <ModalBackdrop
         onClose={onClose}
         busy={busy}
+        disableEscape={showDeleteConfirm}
         ariaLabelledBy="add-edit-counter-title"
       >
         <h2 id="add-edit-counter-title" className="text-lg font-bold mb-4">

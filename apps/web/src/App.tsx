@@ -47,7 +47,7 @@ export function App() {
   }, []);
 
   const meQ = useQuery({
-    queryKey: ['me'],
+    queryKey: ['me', auth.mode, auth.email],
     queryFn: () => api.getMe(),
     enabled: auth.isAuthenticated,
     staleTime: 60_000,
@@ -120,11 +120,14 @@ function AuthenticatedShell({
 
   if (route.page === 'logs') {
     return (
-      <CounterLogsPage
-        counterId={route.counterId}
-        onBack={() => onNavigateTo('/')}
-        beforeLoadFlush={flushScope}
-      />
+      <div className="min-h-screen bg-[var(--m3-bg)] text-[var(--m3-on-surface)] flex flex-col">
+        <NonProdBanner />
+        <CounterLogsPage
+          counterId={route.counterId}
+          onBack={() => onNavigateTo('/')}
+          beforeLoadFlush={flushScope}
+        />
+      </div>
     );
   }
 

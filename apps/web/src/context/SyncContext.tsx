@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState
 } from 'react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { computePeriodBoundaries } from '../lib/dateHelpers';
 import {
   classifySyncError,
@@ -16,6 +16,7 @@ import {
   dropPendingForCounter,
   enqueuePendingIncrement,
   formatSyncError,
+  getSafeLocalStorage,
   overlayPendingOnCounters,
   popLatestPendingForCounter,
   readOutbox,
@@ -23,7 +24,7 @@ import {
   updatePendingByEventId,
   type PendingIncrement
 } from '../lib/pendingOutbox';
-import type { CounterSummaryDto, ListCountersResponse } from '../lib/types';
+import type { CounterSummaryDto } from '../lib/types';
 import { useToast } from './ToastContext';
 
 export type SyncStatus =
@@ -38,6 +39,7 @@ interface SyncContextValue {
     counterId: string
   ) => Promise<'cancelled_local' | 'proceed_server_undo'>;
   dropCounterPending: (counterId: string) => void;
+  markCounterDeleted: (counterId: string) => void;
   flushScope: () => Promise<void>;
   retrySync: () => void;
   overlayCounters: (serverCounters: CounterSummaryDto[]) => CounterSummaryDto[];
@@ -46,8 +48,7 @@ interface SyncContextValue {
 const SyncContext = createContext<SyncContextValue | null>(null);
 
 function readScopedPending(scopeKey: string): PendingIncrement[] {
-  if (typeof window === 'undefined') return [];
-  return readOutbox(window.localStorage).filter((item) => item.scopeKey === scopeKey);
+  return readOutbox(getSafeLocalStorage()).filter((item) => item.scopeKey === scopeKey);
 }
 
 function computeStatus(
@@ -100,6 +101,7 @@ export function SyncProvider({
   const waitingRetryRef = useRef(false);
   const authPausedRef = useRef(false);
   const lastErrorRef = useRef<string | null>(null);
+  const deletedCounterIdsRef = useRef<Set<string>>(new Set());
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -133,7 +135,9 @@ export function SyncProvider({
 
     const promise = (async () => {
       clearRetryTimer();
+      const storage = getSafeLocalStorage();
       let shouldInvalidateCounters = false;
+      const affectedCounterIds = new Set<string>();
 
       while (mountedRef.current) {
         const scoped = readScopedPending(scopeKey);
@@ -165,47 +169,17 @@ export function SyncProvider({
           );
 
           inFlightEventIdRef.current = null;
-          removePendingByEventId(window.localStorage, nextItem.clientEventId);
+          removePendingByEventId(storage, nextItem.clientEventId);
           lastErrorRef.current = null;
           shouldInvalidateCounters = true;
-
-          // Update server cache in-place so removing from outbox never flickers backward.
-          const boundaries = computePeriodBoundaries();
-          queryClient.setQueryData<ListCountersResponse>(['counters'], (prev) => {
-            if (!prev) return prev;
-            return {
-              counters: prev.counters.map((c) => {
-                if (c.id !== nextItem.counterId) return c;
-                if (res.idempotentReplay) {
-                  return {
-                    ...c,
-                    ...res.counter,
-                    latestLog:
-                      !c.latestLog || res.log.timestampMs >= c.latestLog.timestampMs
-                        ? res.log
-                        : c.latestLog
-                  };
-                }
-                const delta = nextItem.amount;
-                const ts = nextItem.timestampMs;
-                return {
-                  ...c,
-                  ...res.counter,
-                  addedToday: c.addedToday + (ts >= boundaries.dayStartMs ? delta : 0),
-                  addedThisWeek: c.addedThisWeek + (ts >= boundaries.weekStartMs ? delta : 0),
-                  addedThisMonth: c.addedThisMonth + (ts >= boundaries.monthStartMs ? delta : 0),
-                  addedThisYear: c.addedThisYear + (ts >= boundaries.yearStartMs ? delta : 0),
-                  latestLog:
-                    !c.latestLog || res.log.timestampMs >= c.latestLog.timestampMs
-                      ? res.log
-                      : c.latestLog
-                };
-              })
-            };
-          });
+          affectedCounterIds.add(nextItem.counterId);
 
           if (res.idempotentReplay) {
             void queryClient.invalidateQueries({ queryKey: ['counters'] });
+            void queryClient.invalidateQueries({ queryKey: ['counter', nextItem.counterId] });
+            void queryClient.invalidateQueries({
+              queryKey: ['counter-logs', nextItem.counterId]
+            });
           }
 
           syncStateFromStorage();
@@ -215,15 +189,22 @@ export function SyncProvider({
           const message = formatSyncError(err);
 
           if (kind === 'permanent') {
-            removePendingByEventId(window.localStorage, nextItem.clientEventId);
+            removePendingByEventId(storage, nextItem.clientEventId);
             shouldInvalidateCounters = true;
+            affectedCounterIds.add(nextItem.counterId);
             syncStateFromStorage();
-            notify(`Failed to save increment: ${message}`, 'error');
+            const isDeleted404 =
+              err instanceof ApiError &&
+              err.status === 404 &&
+              deletedCounterIdsRef.current.has(nextItem.counterId);
+            if (!isDeleted404) {
+              notify(`Failed to save increment: ${message}`, 'error');
+            }
             continue;
           }
 
           if (kind === 'auth_pause') {
-            updatePendingByEventId(window.localStorage, nextItem.clientEventId, {
+            updatePendingByEventId(storage, nextItem.clientEventId, {
               lastError: message
             });
             isSyncingRef.current = false;
@@ -236,7 +217,7 @@ export function SyncProvider({
 
           // Retryable transient failure
           const nextRetryCount = nextItem.retryCount + 1;
-          updatePendingByEventId(window.localStorage, nextItem.clientEventId, {
+          updatePendingByEventId(storage, nextItem.clientEventId, {
             retryCount: nextRetryCount,
             lastError: message
           });
@@ -261,6 +242,10 @@ export function SyncProvider({
 
       if (shouldInvalidateCounters && mountedRef.current) {
         void queryClient.invalidateQueries({ queryKey: ['counters'] });
+        for (const id of affectedCounterIds) {
+          void queryClient.invalidateQueries({ queryKey: ['counter', id] });
+          void queryClient.invalidateQueries({ queryKey: ['counter-logs', id] });
+        }
       }
     })();
 
@@ -311,7 +296,7 @@ export function SyncProvider({
         retryCount: 0,
         lastError: null
       };
-      enqueuePendingIncrement(window.localStorage, item);
+      enqueuePendingIncrement(getSafeLocalStorage(), item);
       waitingRetryRef.current = false;
       authPausedRef.current = false;
       syncStateFromStorage();
@@ -322,8 +307,9 @@ export function SyncProvider({
 
   const cancelOrFlushBeforeUndo = useCallback(
     async (counterId: string): Promise<'cancelled_local' | 'proceed_server_undo'> => {
+      const storage = getSafeLocalStorage();
       const firstAttempt = popLatestPendingForCounter(
-        window.localStorage,
+        storage,
         scopeKey,
         counterId,
         inFlightEventIdRef.current ?? undefined
@@ -339,12 +325,17 @@ export function SyncProvider({
         return 'cancelled_local';
       }
 
-      if (drainingPromiseRef.current) {
+      while (drainingPromiseRef.current) {
         await drainingPromiseRef.current;
       }
 
       // If the in-flight item failed transiently while awaiting, it is now unsent and can be cancelled locally.
-      const secondAttempt = popLatestPendingForCounter(window.localStorage, scopeKey, counterId);
+      const secondAttempt = popLatestPendingForCounter(
+        storage,
+        scopeKey,
+        counterId,
+        inFlightEventIdRef.current ?? undefined
+      );
       if (secondAttempt.popped) {
         if (readScopedPending(scopeKey).length === 0) {
           clearRetryTimer();
@@ -363,7 +354,7 @@ export function SyncProvider({
 
   const dropCounterPending = useCallback(
     (counterId: string) => {
-      dropPendingForCounter(window.localStorage, scopeKey, counterId);
+      dropPendingForCounter(getSafeLocalStorage(), scopeKey, counterId);
       if (readScopedPending(scopeKey).length === 0) {
         clearRetryTimer();
         waitingRetryRef.current = false;
@@ -374,6 +365,10 @@ export function SyncProvider({
     },
     [clearRetryTimer, scopeKey, syncStateFromStorage]
   );
+
+  const markCounterDeleted = useCallback((counterId: string) => {
+    deletedCounterIdsRef.current.add(counterId);
+  }, []);
 
   const flushScope = useCallback(async () => {
     authPausedRef.current = false;
@@ -398,6 +393,7 @@ export function SyncProvider({
       enqueueIncrement,
       cancelOrFlushBeforeUndo,
       dropCounterPending,
+      markCounterDeleted,
       flushScope,
       retrySync,
       overlayCounters
@@ -407,6 +403,7 @@ export function SyncProvider({
       enqueueIncrement,
       cancelOrFlushBeforeUndo,
       dropCounterPending,
+      markCounterDeleted,
       flushScope,
       retrySync,
       overlayCounters

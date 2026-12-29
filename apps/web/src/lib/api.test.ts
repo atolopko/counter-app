@@ -264,4 +264,47 @@ describe('api client', () => {
       expect(apiErr.message).toBe('Request failed (502)');
     }
   });
+
+  it('retries once with forceRefresh=true on 401 and stops after one retry', async () => {
+    const provider = vi.fn(async (forceRefresh?: boolean) => ({
+      Authorization: forceRefresh ? 'Bearer fresh-token' : 'Bearer stale-token'
+    }));
+    setAuthHeaderProvider(provider);
+
+    fetchMock
+      .mockResolvedValueOnce(
+        mockJsonResponse(401, { error: { code: 'UNAUTHORIZED', message: 'Expired token' } })
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, { user: { id: 'u1', email: 'a@b.com' }, authMode: 'firebase' })
+      );
+
+    const me = await api.getMe();
+    expect(me.user.id).toBe('u1');
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(provider).toHaveBeenNthCalledWith(1, false);
+    expect(provider).toHaveBeenNthCalledWith(2, true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v1/me',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer fresh-token' })
+      })
+    );
+
+    provider.mockClear();
+    fetchMock.mockReset();
+
+    fetchMock
+      .mockResolvedValueOnce(
+        mockJsonResponse(401, { error: { code: 'UNAUTHORIZED', message: 'Still invalid' } })
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(401, { error: { code: 'UNAUTHORIZED', message: 'Still invalid' } })
+      );
+
+    await expect(api.getMe()).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED' });
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

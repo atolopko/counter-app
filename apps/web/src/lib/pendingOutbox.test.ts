@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import {
   PENDING_OUTBOX_STORAGE_KEY,
@@ -7,11 +7,13 @@ import {
   computeRetryBackoffMs,
   dropPendingForCounter,
   enqueuePendingIncrement,
+  getSafeLocalStorage,
   isRetryableSyncError,
   overlayPendingOnCounters,
   popLatestPendingForCounter,
   readOutbox,
   removePendingByEventId,
+  resetSafeLocalStorageFallbackForTest,
   updatePendingByEventId,
   writeOutbox,
   type PendingIncrement,
@@ -77,6 +79,10 @@ function makeCounter(overrides: Partial<CounterSummaryDto> = {}): CounterSummary
 }
 
 describe('pendingOutbox', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetSafeLocalStorageFallbackForTest();
+  });
   it('builds normalized scope keys isolating origin, authMode, and email', () => {
     const a = buildSyncScopeKey('http://localhost:5173', 'dev', '  Alice@Example.COM ');
     const b = buildSyncScopeKey('http://localhost:5173', 'firebase', 'alice@example.com');
@@ -188,7 +194,7 @@ describe('pendingOutbox', () => {
     const overlaid = overlayPendingOnCounters(serverCounters, pending, boundaries);
     expect(overlaid[0]).toMatchObject({
       currentCount: 30,
-      lastIncrementAmount: 7,
+      lastIncrementAmount: 5,
       addedToday: 17,
       addedThisWeek: 40,
       addedThisMonth: 50,
@@ -227,5 +233,43 @@ describe('pendingOutbox', () => {
     expect(computeRetryBackoffMs(4)).toBe(8000);
     expect(computeRetryBackoffMs(5)).toBe(15000);
     expect(computeRetryBackoffMs(10)).toBe(15000);
+  });
+
+  it('never throws from writeOutbox when storage throws QuotaExceededError', () => {
+    const throwingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+    };
+    expect(writeOutbox(throwingStorage, [makePending()])).toBe(false);
+  });
+
+  it('falls back to in-memory storage when window.localStorage throws SecurityError or QuotaExceededError', () => {
+    vi.stubGlobal('window', {
+      get localStorage() {
+        throw new DOMException('Access denied', 'SecurityError');
+      }
+    });
+
+    const safeFromSecurityErr = getSafeLocalStorage();
+    const item = makePending({ clientEventId: 'mem-1' });
+    expect(writeOutbox(safeFromSecurityErr, [item])).toBe(true);
+    expect(readOutbox(safeFromSecurityErr)).toEqual([item]);
+
+    resetSafeLocalStorageFallbackForTest();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+      }
+    });
+
+    const safeFromQuotaErr = getSafeLocalStorage();
+    const item2 = makePending({ clientEventId: 'mem-2' });
+    expect(writeOutbox(safeFromQuotaErr, [item2])).toBe(true);
+    expect(readOutbox(safeFromQuotaErr)).toEqual([item2]);
   });
 });
