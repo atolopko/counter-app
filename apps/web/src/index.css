@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+:root {
+  --m3-primary: #6750A4;
+  --m3-primary-hover: #584292;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #EADDFF;
+  --m3-on-primary-container: #21005D;
+  --m3-secondary: #625B71;
+  --m3-tertiary: #7D5260;
+
+  --m3-bg: #FEF7FF;
+  --m3-surface: #FEF7FF;
+  --m3-surface-card: #F3EDF7;
+  --m3-surface-elevated: #ECE6F0;
+  --m3-surface-modal: #F7F2FA;
+  --m3-on-surface: #1D1B20;
+  --m3-on-surface-variant: #49454F;
+  --m3-outline: #79747E;
+  --m3-outline-variant: #CAC4D0;
+
+  --m3-error: #B3261E;
+  --m3-error-container: #F9DEDC;
+  --m3-on-error-container: #410E0B;
+
+  /* Exact GoalColors from Android v2.1 Theme.kt (accessible on both light & dark themes) */
+  --goal-daily: #0D9488;
+  --goal-weekly: #1E88E5;
+  --goal-monthly: #D97706;
+  --goal-yearly: #A855F7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --m3-primary: #D0BCFF;
+    --m3-primary-hover: #DFD0FF;
+    --m3-on-primary: #381E72;
+    --m3-primary-container: #4F378B;
+    --m3-on-primary-container: #EADDFF;
+    --m3-secondary: #CCC2DC;
+    --m3-tertiary: #EFB8C8;
+
+    --m3-bg: #141218;
+    --m3-surface: #141218;
+    --m3-surface-card: #211F26;
+    --m3-surface-elevated: #2B2930;
+    --m3-surface-modal: #2B2930;
+    --m3-on-surface: #E6E0E9;
+    --m3-on-surface-variant: #CAC4D0;
+    --m3-outline: #938F99;
+    --m3-outline-variant: #49454F;
+
+    --m3-error: #F2B8B5;
+    --m3-error-container: #8C1D18;
+    --m3-on-error-container: #F9DEDC;
+  }
+}
+
+@layer base {
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes counter-pop-up {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes counter-pop-down {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-counter-up {
+  animation: counter-pop-up 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-counter-down {
+  animation: counter-pop-down 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
