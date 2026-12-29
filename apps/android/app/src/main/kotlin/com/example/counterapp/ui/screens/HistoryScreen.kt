@@ -237,6 +237,7 @@ fun HistoryScreen(
                     HistoryChart(
                         points = chartPoints,
                         mode = chartMode,
+                        openingCount = windowAggregation.openingCount,
                         goalLines = goalLines,
                         modifier = Modifier
                             .fillMaxWidth()

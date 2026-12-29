@@ -2,6 +2,7 @@ package com.example.counterapp
 
 import androidx.compose.ui.graphics.Color
 import com.example.counterapp.ui.components.ChartGoalLine
+import com.example.counterapp.ui.components.ChartMode
 import com.example.counterapp.ui.components.ChartYAxisScale
 import com.example.counterapp.ui.components.computeNonOverlappingPillTops
 import com.example.counterapp.ui.components.computeXAxisLabelIndices
@@ -14,160 +15,253 @@ import org.junit.Test
 class HistoryChartTest {
 
     @Test
-    fun computeYAxisScale_usesExactWindowBoundsWithoutForcingZero() {
-        val scale = computeYAxisScale(
-            values = listOf(1200, 1215, 1240, 1260)
-        )
-
-        assertEquals(1200, scale.minY)
-        assertEquals(1260, scale.maxY)
-        assertEquals(listOf(1200, 1215, 1230, 1245, 1260), scale.ticks)
-    }
-
-    @Test
-    fun computeYAxisScale_usesExactWindowBoundsForPositiveMixedAndNegative() {
+    fun computeYAxisScale_deltaModeAlwaysAnchorsAtZeroOrLowerForNegativeValues() {
+        // All-positive buckets still anchor minY at 0, never at the lowest positive bucket
         val allPositive = computeYAxisScale(
-            values = listOf(5, 10, 25)
+            values = listOf(10, 20, 30),
+            mode = ChartMode.DELTA
         )
-        assertEquals(5, allPositive.minY)
-        assertEquals(25, allPositive.maxY)
-        assertEquals(5, allPositive.ticks.first())
-        assertEquals(25, allPositive.ticks.last())
+        assertEquals(0, allPositive.minY)
+        assertEquals(30, allPositive.maxY)
+        assertEquals(0, allPositive.ticks.first())
+        assertEquals(30, allPositive.ticks.last())
         assertStrictlyIncreasing(allPositive.ticks)
 
-        val withZero = computeYAxisScale(
-            values = listOf(0, 0, 10, 25)
-        )
-        assertEquals(0, withZero.minY)
-        assertEquals(25, withZero.maxY)
-        assertEquals(0, withZero.ticks.first())
-        assertEquals(25, withZero.ticks.last())
-        assertStrictlyIncreasing(withZero.ticks)
-
+        // Mixed negative & positive deltas drop minY below 0 so negative bars render cleanly
         val mixedSign = computeYAxisScale(
-            values = listOf(-15, 0, 10)
+            values = listOf(-5, 10, 20),
+            mode = ChartMode.DELTA
         )
-        assertEquals(-15, mixedSign.minY)
-        assertEquals(10, mixedSign.maxY)
-        assertEquals(-15, mixedSign.ticks.first())
-        assertEquals(10, mixedSign.ticks.last())
+        assertEquals(-5, mixedSign.minY)
+        assertEquals(20, mixedSign.maxY)
+        assertEquals(-5, mixedSign.ticks.first())
+        assertEquals(20, mixedSign.ticks.last())
         assertStrictlyIncreasing(mixedSign.ticks)
 
+        // All-negative deltas keep 0 as the upper anchor baseline
         val allNegative = computeYAxisScale(
-            values = listOf(-20, -10, -5)
+            values = listOf(-20, -10, -5),
+            mode = ChartMode.DELTA
         )
         assertEquals(-20, allNegative.minY)
-        assertEquals(-5, allNegative.maxY)
+        assertEquals(0, allNegative.maxY)
         assertEquals(-20, allNegative.ticks.first())
-        assertEquals(-5, allNegative.ticks.last())
+        assertEquals(0, allNegative.ticks.last())
         assertStrictlyIncreasing(allNegative.ticks)
+
+        // Delta mode ignores openingCount (always anchors at 0)
+        val withOpeningCount = computeYAxisScale(
+            values = listOf(10, 20, 30),
+            mode = ChartMode.DELTA,
+            openingCount = 500
+        )
+        assertEquals(0, withOpeningCount.minY)
+        assertEquals(30, withOpeningCount.maxY)
     }
 
     @Test
-    fun computeYAxisScale_flatAndEdgeCasesNeverDivideByZeroAndProduceValidTicks() {
-        // Empty list
-        val emptyScale = computeYAxisScale(emptyList())
-        assertEquals(0, emptyScale.minY)
-        assertEquals(4, emptyScale.maxY)
-        assertEquals(listOf(0, 1, 2, 3, 4), emptyScale.ticks)
+    fun computeYAxisScale_deltaModeFlatAllZeroWithAndWithoutPrimaryGoal() {
+        val allZeroNoGoal = computeYAxisScale(
+            values = listOf(0, 0, 0),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(0, allZeroNoGoal.minY)
+        assertEquals(4, allZeroNoGoal.maxY)
+        assertEquals(listOf(0, 1, 2, 3, 4), allZeroNoGoal.ticks)
 
-        // All-zero flat window
-        val allZero = computeYAxisScale(listOf(0, 0, 0))
-        assertEquals(0, allZero.minY)
-        assertEquals(4, allZero.maxY)
-        assertEquals(listOf(0, 1, 2, 3, 4), allZero.ticks)
+        val allZeroWithGoal = computeYAxisScale(
+            values = listOf(0, 0, 0),
+            mode = ChartMode.DELTA,
+            primaryGoalValues = listOf(50)
+        )
+        assertEquals(0, allZeroWithGoal.minY)
+        assertEquals(50, allZeroWithGoal.maxY)
+        assertEquals(0, allZeroWithGoal.ticks.first())
+        assertEquals(50, allZeroWithGoal.ticks.last())
+        assertStrictlyIncreasing(allZeroWithGoal.ticks)
 
-        // Non-zero flat window (e.g. historical count 500 with 0 new entries)
-        val flat500 = computeYAxisScale(listOf(500, 500, 500))
-        assertEquals(450, flat500.minY)
+        val emptyDelta = computeYAxisScale(
+            values = emptyList(),
+            mode = ChartMode.DELTA
+        )
+        assertEquals(0, emptyDelta.minY)
+        assertEquals(4, emptyDelta.maxY)
+        assertEquals(listOf(0, 1, 2, 3, 4), emptyDelta.ticks)
+    }
+
+    @Test
+    fun computeYAxisScale_cumulativeModeAnchorsAtOpeningCount() {
+        // First bucket already climbed above openingCount -> minY must still be openingCount (1200)
+        val climbedFirstBucket = computeYAxisScale(
+            values = listOf(1225, 1250, 1275),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1200
+        )
+        assertEquals(1200, climbedFirstBucket.minY)
+        assertEquals(1275, climbedFirstBucket.maxY)
+        assertEquals(1200, climbedFirstBucket.ticks.first())
+        assertEquals(1275, climbedFirstBucket.ticks.last())
+        assertStrictlyIncreasing(climbedFirstBucket.ticks)
+
+        // Exact window starting at openingCount
+        val startsAtOpening = computeYAxisScale(
+            values = listOf(1200, 1215, 1240, 1260),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1200
+        )
+        assertEquals(1200, startsAtOpening.minY)
+        assertEquals(1260, startsAtOpening.maxY)
+        assertEquals(listOf(1200, 1215, 1230, 1245, 1260), startsAtOpening.ticks)
+
+        // Negative edit dips below openingCount -> minY drops to include lowest value
+        val dippedBelowOpening = computeYAxisScale(
+            values = listOf(490, 510),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 500
+        )
+        assertEquals(490, dippedBelowOpening.minY)
+        assertEquals(510, dippedBelowOpening.maxY)
+        assertEquals(490, dippedBelowOpening.ticks.first())
+        assertEquals(510, dippedBelowOpening.ticks.last())
+        assertStrictlyIncreasing(dippedBelowOpening.ticks)
+    }
+
+    @Test
+    fun computeYAxisScale_cumulativeModeFlatAndEdgeCasesPadUpwardWithoutDippingBelowOpening() {
+        // Flat window at openingCount 500 without primary goal -> minY stays 500, pads upward to 550
+        val flat500 = computeYAxisScale(
+            values = listOf(500, 500),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 500
+        )
+        assertEquals(500, flat500.minY)
+        assertTrue(flat500.maxY > 500)
         assertEquals(550, flat500.maxY)
-        assertEquals(listOf(450, 475, 500, 525, 550), flat500.ticks)
+        assertEquals(500, flat500.ticks.first())
+        assertEquals(550, flat500.ticks.last())
+        assertStrictlyIncreasing(flat500.ticks)
 
-        // Small non-zero flat window (pad = max(1, 3 / 10) = 1)
-        val flat3 = computeYAxisScale(listOf(3, 3))
-        assertEquals(2, flat3.minY)
+        // Small non-zero flat window (pad = max(1, 3 / 10) = 1 -> 3..4)
+        val flat3 = computeYAxisScale(
+            values = listOf(3, 3),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 3
+        )
+        assertEquals(3, flat3.minY)
         assertEquals(4, flat3.maxY)
-        assertEquals(listOf(2, 3, 4), flat3.ticks)
+        assertEquals(listOf(3, 4), flat3.ticks)
 
-        // Negative flat window
-        val flatNeg = computeYAxisScale(listOf(-100, -100))
-        assertEquals(-110, flatNeg.minY)
+        // Negative flat window pads upward without dipping below openingCount (-100..-90)
+        val flatNeg = computeYAxisScale(
+            values = listOf(-100, -100),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = -100
+        )
+        assertEquals(-100, flatNeg.minY)
         assertEquals(-90, flatNeg.maxY)
-        assertEquals(listOf(-110, -105, -100, -95, -90), flatNeg.ticks)
+        assertEquals(-100, flatNeg.ticks.first())
+        assertEquals(-90, flatNeg.ticks.last())
+        assertStrictlyIncreasing(flatNeg.ticks)
 
-        // Single value
-        val singleValue = computeYAxisScale(listOf(42))
-        assertTrue(singleValue.minY < 42)
+        // Single value equal to openingCount
+        val singleValue = computeYAxisScale(
+            values = listOf(42),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 42
+        )
+        assertEquals(42, singleValue.minY)
         assertTrue(singleValue.maxY > 42)
-        assertTrue(42 in singleValue.ticks)
         assertStrictlyIncreasing(singleValue.ticks)
 
+        // Int.MAX_VALUE overflow guard does not wrap around or divide by zero
+        val maxIntFlat = computeYAxisScale(
+            values = listOf(Int.MAX_VALUE),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = Int.MAX_VALUE
+        )
+        assertTrue(maxIntFlat.maxY > maxIntFlat.minY)
+        assertEquals(Int.MAX_VALUE, maxIntFlat.maxY)
+        assertStrictlyIncreasing(maxIntFlat.ticks)
+
         // Tight non-flat spans: ticks are deduplicated and strictly increasing
-        val span1 = computeYAxisScale(listOf(10, 11))
+        val span1 = computeYAxisScale(
+            values = listOf(10, 11),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 10
+        )
         assertEquals(listOf(10, 11), span1.ticks)
 
-        val span2 = computeYAxisScale(listOf(10, 12))
+        val span2 = computeYAxisScale(
+            values = listOf(10, 12),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 10
+        )
         assertEquals(listOf(10, 11, 12), span2.ticks)
 
-        val span3 = computeYAxisScale(listOf(10, 13))
+        val span3 = computeYAxisScale(
+            values = listOf(10, 13),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 10
+        )
         assertEquals(listOf(10, 11, 12, 13), span3.ticks)
     }
 
     @Test
     fun computeYAxisScale_expandsForPrimaryGoalValuesAndHandlesFlatEdgeCases() {
-        // Unreached primary goal in Total mode expands maxY without forcing 0
+        // Unreached primary goal in Total mode expands maxY while keeping minY = openingCount
         val totalScale = computeYAxisScale(
-            values = listOf(1200, 1205, 1210),
+            values = listOf(1200, 1210),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1200,
             primaryGoalValues = listOf(1250)
         )
         assertEquals(1200, totalScale.minY)
         assertEquals(1250, totalScale.maxY)
         assertStrictlyIncreasing(totalScale.ticks)
 
-        // Unreached primary goal in Added bar mode expands maxY
+        // Unreached primary goal in Added bar mode expands maxY while keeping minY = 0
         val deltaScale = computeYAxisScale(
-            values = listOf(0, 5, 20),
+            values = listOf(5, 20),
+            mode = ChartMode.DELTA,
             primaryGoalValues = listOf(50)
         )
         assertEquals(0, deltaScale.minY)
         assertEquals(50, deltaScale.maxY)
         assertStrictlyIncreasing(deltaScale.ticks)
 
-        // Surpassed primary goal below window min expands minY so it stays visible
+        // Surpassed primary goal below openingCount expands minY so it stays visible
         val belowMinScale = computeYAxisScale(
             values = listOf(100, 110, 120),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 100,
             primaryGoalValues = listOf(50)
         )
         assertEquals(50, belowMinScale.minY)
         assertEquals(120, belowMinScale.maxY)
         assertStrictlyIncreasing(belowMinScale.ticks)
 
-        // Flat all-zero window + primary goal -> cleanly 0..50
-        val flatZeroWithGoal = computeYAxisScale(
-            values = listOf(0, 0, 0),
-            primaryGoalValues = listOf(50)
-        )
-        assertEquals(0, flatZeroWithGoal.minY)
-        assertEquals(50, flatZeroWithGoal.maxY)
-        assertStrictlyIncreasing(flatZeroWithGoal.ticks)
-
         // Flat non-zero opening baseline (no taps yet today) + Daily primary target -> 1200..1250
         val flatBaselineWithGoal = computeYAxisScale(
             values = listOf(1200, 1200, 1200),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1200,
             primaryGoalValues = listOf(1250)
         )
         assertEquals(1200, flatBaselineWithGoal.minY)
         assertEquals(1250, flatBaselineWithGoal.maxY)
         assertStrictlyIncreasing(flatBaselineWithGoal.ticks)
 
-        // Flat window exactly equal to primary goal -> symmetric padding around 1250
+        // Flat window exactly equal to primary goal -> keeps minY = 1250 and pads upward
         val flatEqualToGoal = computeYAxisScale(
             values = listOf(1250, 1250),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1250,
             primaryGoalValues = listOf(1250)
         )
-        assertEquals(1125, flatEqualToGoal.minY)
+        assertEquals(1250, flatEqualToGoal.minY)
         assertEquals(1375, flatEqualToGoal.maxY)
         assertTrue(1250 in flatEqualToGoal.ticks)
+        assertStrictlyIncreasing(flatEqualToGoal.ticks)
     }
 
     @Test
@@ -182,6 +276,8 @@ class HistoryChartTest {
         val primaryValues = goalLines.filter { it.isPrimary }.map { it.value }
         val scale = computeYAxisScale(
             values = listOf(1200, 1208, 1215),
+            mode = ChartMode.CUMULATIVE,
+            openingCount = 1200,
             primaryGoalValues = primaryValues
         )
 
