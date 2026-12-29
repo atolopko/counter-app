@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Local Firebase Google Sign-In helper for obtaining a 1-hour Firebase ID token
- * to test Cloud Run `dev` / `prod` via curl, Swagger UI (/docs), or `npm run test:e2e`.
+ * to test Cloud Run `dev` / `prod` via curl, Scalar API Reference (/docs), or `npm run test:e2e`.
  *
  * Configure via environment variables:
  *   FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_PROJECT_ID,
@@ -50,7 +50,7 @@ const HTML = `<!DOCTYPE html>
 <body>
   <div class="card">
     <h1>Count It! — Firebase Auth Token Helper</h1>
-    <p>Sign in with your allowlisted Google account to obtain a 1-hour Firebase ID token for <code>curl</code>, Swagger <code>/docs</code>, or <code>npm run test:e2e</code>.</p>
+    <p>Sign in with your allowlisted Google account to obtain a 1-hour Firebase ID token for <code>curl</code>, Scalar API docs (<code>/docs</code>), or <code>npm run test:e2e</code>.</p>
     <button id="signInBtn">Sign in with Google</button>
     <button id="signOutBtn" class="secondary hidden">Sign out</button>
     <span id="status" class="ok"></span>
