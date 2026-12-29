@@ -16,9 +16,7 @@ export function GoalProgressSection({
 
   return (
     <div className={`w-full space-y-1.5 ${className}`.trim()}>
-      {items.map((item) => {
-        const isAccomplished = item.added >= item.goal;
-        return (
+      {items.map((item) => (
           <div key={item.period} className="w-full space-y-0.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1">
@@ -28,9 +26,9 @@ export function GoalProgressSection({
                 >
                   {item.label}: {item.percent}%
                 </span>
-                {isAccomplished && (
+                {item.isAccomplished && (
                   <CheckCircle2
-                    className="w-3.5 h-3.5 shrink-0"
+                    className="w-3.5 h-3.5 shrink-0 animate-goal-check"
                     style={{ color: item.colorVar }}
                     aria-label={`${item.label} goal accomplished`}
                   />
@@ -55,8 +53,7 @@ export function GoalProgressSection({
               />
             </div>
           </div>
-        );
-      })}
+      ))}
     </div>
   );
 }

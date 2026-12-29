@@ -49,6 +49,7 @@ export interface GoalProgressItem {
   goal: number;
   percent: number;
   fraction: number;
+  isAccomplished: boolean;
   colorVar: string;
 }
 
@@ -91,6 +92,7 @@ export function buildGoalProgressList(summary: CounterSummaryDto): GoalProgressI
         goal,
         percent: computeGoalProgressPercent(added, goal),
         fraction: computeGoalBarFraction(added, goal),
+        isAccomplished: added >= goal,
         colorVar: meta.colorVar
       });
     }

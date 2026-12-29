@@ -103,3 +103,28 @@
 .animate-counter-down {
   animation: counter-pop-down 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+@keyframes goal-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-goal-check {
+  animation: goal-check-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-goal-check {
+    animation: none;
+  }
+}
