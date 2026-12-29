@@ -141,7 +141,7 @@ All `/api/v1/*` endpoints return JSON and use the standard error envelope:
   }
 }
 ```
-Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
+Interactive OpenAPI documentation (Scalar API Reference) is served at `GET /docs`, with the raw OpenAPI spec at `GET /docs/openapi.json` and `GET /docs/openapi.yaml`.
 
 ### Health & Observability
 

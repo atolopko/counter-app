@@ -3,7 +3,7 @@
 Cloud-ready full-stack personal counter and event history tracker (**TypeScript Fastify 5 REST API**, **Native Kotlin Jetpack Compose Android App**, and shared **Zod/TypeScript contract package**) backed by **Neon PostgreSQL 16** and **Google Cloud Run**. Supports strict per-user data isolation, invite-only Firebase Google Sign-In, transactional event history with undo/edit/delete recomputation, lossless JSON backup/restore (with richer export planned for the future web app), and full request observability.
 
 ### Monorepo Architecture
-- `apps/api/` — `@counter-app/api`: Fastify 5 + TypeScript REST API, SQL migrations (`apps/api/sql/`), Neon/PGlite DB layer, Swagger `/docs`, Prometheus `/metrics`, and Cloud Logging structured request logs.
+- `apps/api/` — `@counter-app/api`: Fastify 5 + TypeScript REST API, SQL migrations (`apps/api/sql/`), Neon/PGlite DB layer, Scalar OpenAPI docs `/docs`, Prometheus `/metrics`, and Cloud Logging structured request logs.
 - `apps/android/` — Native Kotlin + Jetpack Compose (Material 3) + Vico charting Android app (`com.example.counterapp`), using Credential Manager + Firebase Auth and Hidden Dev Mode.
 - `packages/shared/` — `@counter-app/shared`: Shared Zod schemas and TypeScript DTOs used by the API and ready for future web clients.
 - `infra/` — Cloud Build (`cloudbuild.yaml`), Cloud Run deployment (`deploy-cloud-run.sh`), Cloud Logging metrics (`setup-observability.sh`), and PostgreSQL backup/restore scripts (`db-dump.sh`, `db-restore.sh`).
@@ -66,7 +66,7 @@ INITIAL_ADMIN_EMAIL=atolopko@gmail.com npm run dev:api
 ```
 
 ### Local Endpoints & Quick `curl` Examples
-- **Swagger Interactive UI**: `http://localhost:8080/docs`
+- **Scalar API Reference (Interactive OpenAPI Docs)**: `http://localhost:8080/docs` (spec at `/docs/openapi.json` and `/docs/openapi.yaml`)
 - **Liveness / Readiness**: `http://localhost:8080/health` · `http://localhost:8080/ready`
 - **Prometheus Metrics**: `http://localhost:8080/metrics`
 - **JSON Request Metrics Summary**: `http://localhost:8080/api/v1/admin/metrics`
@@ -183,7 +183,7 @@ psql "$DST_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
 | **Android Unit Tests & APK** | `(cd apps/android && JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin)` | Runs JVM unit tests (ViewModels, API client, repository, Dev Mode config), compiles instrumented tests, and builds the debug APK. |
 
 ### Obtain a Firebase ID Token for Developer CLI / `curl` / E2E Testing
-End-user apps manage and refresh Firebase ID tokens automatically via Google Sign-In. For manual `curl` requests, Swagger UI (`/docs`), or cloud E2E smoke runs, use the local CLI token helper (`apps/api/scripts/token-server.mjs`):
+End-user apps manage and refresh Firebase ID tokens automatically via Google Sign-In. For manual `curl` requests, Scalar API docs (`/docs`), or cloud E2E smoke runs, use the local CLI token helper (`apps/api/scripts/token-server.mjs`):
 ```bash
 FIREBASE_API_KEY="<your_firebase_web_api_key>" npm run auth:token
 # Open http://localhost:5179 -> Sign in with Google -> click "Copy Token"

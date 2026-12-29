@@ -133,7 +133,11 @@ describe('Count It! API Integration Suite (PGlite)', () => {
       expect(metrics.statusCode).toBe(200);
       expect(metrics.body).toContain('counter_app_http_requests_total');
 
-      const docs = await app.inject({ method: 'GET', url: '/docs/json' });
+      const docsHtml = await app.inject({ method: 'GET', url: '/docs/' });
+      expect(docsHtml.statusCode).toBe(200);
+      expect(docsHtml.headers['content-type']).toContain('text/html');
+
+      const docs = await app.inject({ method: 'GET', url: '/docs/openapi.json' });
       expect(docs.statusCode).toBe(200);
       expect(docs.json().info.title).toBe('Count It! API');
 

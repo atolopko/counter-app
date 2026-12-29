@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import cors from '@fastify/cors';
 import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
+import scalarApiReference from '@scalar/fastify-api-reference';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { AppConfig } from './config.js';
 import type { DbClient } from './db/client.js';
@@ -45,7 +45,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     credentials: true
   });
 
-  // Interactive OpenAPI / Swagger UI at /docs
+  // Interactive OpenAPI / Scalar API Reference at /docs
   await app.register(swagger, {
     openapi: {
       info: {
@@ -71,7 +71,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
     }
   });
 
-  await app.register(swaggerUi, {
+  await app.register(scalarApiReference, {
     routePrefix: '/docs'
   });
 
