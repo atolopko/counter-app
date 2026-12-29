@@ -80,6 +80,7 @@ describe('goals', () => {
         goal: 20,
         percent: 125,
         fraction: 1,
+        isAccomplished: true,
         colorVar: 'var(--goal-daily)'
       },
       {
@@ -89,8 +90,31 @@ describe('goals', () => {
         goal: 100,
         percent: 50,
         fraction: 0.5,
+        isAccomplished: false,
         colorVar: 'var(--goal-monthly)'
       }
+    ]);
+  });
+
+  it('sets isAccomplished accurately across boundary and negative values', () => {
+    const items = buildGoalProgressList(
+      makeSummary({
+        dailyGoal: 20,
+        addedToday: 20, // exact boundary: added === goal
+        weeklyGoal: 100,
+        addedThisWeek: 99, // just below: added < goal
+        monthlyGoal: 100,
+        addedThisMonth: 101, // above: added > goal
+        yearlyGoal: 500,
+        addedThisYear: -10 // negative added
+      })
+    );
+
+    expect(items.map((i) => ({ period: i.period, isAccomplished: i.isAccomplished }))).toEqual([
+      { period: 'daily', isAccomplished: true },
+      { period: 'weekly', isAccomplished: false },
+      { period: 'monthly', isAccomplished: true },
+      { period: 'yearly', isAccomplished: false }
     ]);
   });
 

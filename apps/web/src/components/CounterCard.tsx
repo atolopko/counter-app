@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, History, Pencil, Undo2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatUndoTimestamp } from '../lib/dateHelpers';
+import { adjustIncrementByStep, parsePositiveStep } from '../lib/stepInput';
 import type { CounterSummaryDto } from '../lib/types';
 import { AnimatedCounterValue } from './AnimatedCounterValue';
 import { GoalProgressSection } from './GoalProgressSection';
@@ -22,13 +23,71 @@ export function CounterCard({
   onIncrement: (amount: number) => void;
   onAdjustIncrement: (nextAmount: number, step: number) => void;
   onUpdateIncrementStep: (step: number) => void;
-  onToggleExpand: (isExpanded: boolean) => void;
+  onToggleExpand: (isExpanded: boolean, stepToPersist?: number) => void;
   onUndo: () => void;
   onEdit: () => void;
   onViewHistory: () => void;
   isBusy?: boolean;
 }) {
   const [showUndoConfirm, setShowUndoConfirm] = useState(false);
+  const [editStepText, setEditStepText] = useState(() => String(summary.incrementStep));
+  const [isStepFocused, setIsStepFocused] = useState(false);
+  const lastCommittedStepRef = useRef(summary.incrementStep);
+  const skipNextBlurCommitRef = useRef(false);
+
+  useEffect(() => {
+    setEditStepText(String(summary.incrementStep));
+    setIsStepFocused(false);
+    lastCommittedStepRef.current = summary.incrementStep;
+    skipNextBlurCommitRef.current = false;
+  }, [summary.id]);
+
+  useEffect(() => {
+    lastCommittedStepRef.current = summary.incrementStep;
+    if (!isStepFocused) {
+      setEditStepText(String(summary.incrementStep));
+    }
+  }, [summary.incrementStep, isStepFocused]);
+
+  const resolveStepForCommit = (): number => {
+    const parsed = parsePositiveStep(editStepText);
+    if (parsed !== null) {
+      setEditStepText(String(parsed));
+      return parsed;
+    }
+    setEditStepText(String(summary.incrementStep));
+    return summary.incrementStep;
+  };
+
+  const commitStepEdit = () => {
+    const resolved = resolveStepForCommit();
+    if (resolved !== lastCommittedStepRef.current) {
+      lastCommittedStepRef.current = resolved;
+      onUpdateIncrementStep(resolved);
+    }
+  };
+
+  const handleStepDelta = (deltaSign: -1 | 1) => {
+    const parsed = parsePositiveStep(editStepText);
+    if (parsed === null) return;
+    const nextAmount = adjustIncrementByStep(summary.lastIncrementAmount, parsed, deltaSign);
+    setEditStepText(String(parsed));
+    if (nextAmount !== summary.lastIncrementAmount || parsed !== lastCommittedStepRef.current) {
+      lastCommittedStepRef.current = parsed;
+      onAdjustIncrement(nextAmount, parsed);
+    }
+  };
+
+  const handleToggleExpand = () => {
+    if (summary.isExpanded) {
+      const stepToPersist = resolveStepForCommit();
+      setIsStepFocused(false);
+      lastCommittedStepRef.current = stepToPersist;
+      onToggleExpand(false, stepToPersist);
+    } else {
+      onToggleExpand(true, summary.incrementStep);
+    }
+  };
 
   const latestLog = summary.latestLog;
   const undoDetailText = latestLog
@@ -41,7 +100,12 @@ export function CounterCard({
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => onToggleExpand(!summary.isExpanded)}
+            onMouseDown={() => {
+              if (summary.isExpanded && isStepFocused) {
+                skipNextBlurCommitRef.current = true;
+              }
+            }}
+            onClick={handleToggleExpand}
             aria-expanded={summary.isExpanded}
             aria-label={summary.isExpanded ? `Collapse ${summary.name}` : `Expand ${summary.name}`}
             className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] cursor-pointer"
@@ -112,18 +176,11 @@ export function CounterCard({
 
         {summary.isExpanded && (
           <div className="pt-2 pb-3 flex flex-col items-center">
-            <div className="py-2 text-center">
+            <div className="py-3 text-center">
               <AnimatedCounterValue
                 count={summary.currentCount}
                 className="text-5xl font-bold text-[var(--m3-primary)]"
               />
-              <div className="mt-1">
-                <AnimatedCounterValue
-                  prefix="Today: "
-                  count={summary.addedToday}
-                  className="text-xl font-bold text-[var(--m3-primary)]"
-                />
-              </div>
             </div>
 
             <GoalProgressSection summary={summary} className="mb-3 mt-1" />
@@ -131,11 +188,28 @@ export function CounterCard({
             <div className="flex w-full items-center gap-2 mt-1">
               <div className="w-[45%]">
                 <StepControl
-                  counterId={summary.id}
+                  editStepText={editStepText}
+                  onEditStepTextChange={setEditStepText}
+                  onStepFocus={() => setIsStepFocused(true)}
+                  onStepBlur={() => {
+                    setIsStepFocused(false);
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                      return;
+                    }
+                    commitStepEdit();
+                  }}
+                  onStepEnter={(inputEl) => {
+                    inputEl.blur();
+                  }}
+                  onStepDelta={handleStepDelta}
+                  onStepDeltaMouseDown={() => {
+                    if (isStepFocused) {
+                      skipNextBlurCommitRef.current = true;
+                    }
+                  }}
                   lastIncrementAmount={summary.lastIncrementAmount}
                   incrementStep={summary.incrementStep}
-                  onAdjustIncrement={onAdjustIncrement}
-                  onUpdateIncrementStep={onUpdateIncrementStep}
                   disabled={isBusy}
                 />
               </div>
@@ -143,7 +217,11 @@ export function CounterCard({
               <div className="w-[55%]">
                 <button
                   type="button"
-                  onClick={() => onIncrement(summary.lastIncrementAmount)}
+                  onClick={() => {
+                    commitStepEdit();
+                    setIsStepFocused(false);
+                    onIncrement(summary.lastIncrementAmount);
+                  }}
                   disabled={isBusy}
                   className="w-full h-16 rounded-xl bg-[var(--m3-primary)] hover:bg-[var(--m3-primary-hover)] text-[var(--m3-on-primary)] text-2xl sm:text-3xl font-bold tabular-nums whitespace-nowrap flex items-center justify-center shadow-sm active:scale-[0.98] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] cursor-pointer transition"
                 >

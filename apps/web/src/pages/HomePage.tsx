@@ -264,12 +264,16 @@ export function HomePage({
                     body: { incrementStep: step }
                   })
                 }
-                onToggleExpand={(isExpanded) =>
+                onToggleExpand={(isExpanded, stepToPersist) => {
+                  const body: UpdateCounterRequest = { isExpanded };
+                  if (stepToPersist !== undefined && stepToPersist !== summary.incrementStep) {
+                    body.incrementStep = stepToPersist;
+                  }
                   inlineUpdateM.mutate({
                     id: summary.id,
-                    body: { isExpanded }
-                  })
-                }
+                    body
+                  });
+                }}
                 onUndo={() => undoM.mutate(summary.id)}
                 onEdit={() => setEditingCounter(summary)}
                 onViewHistory={() => onNavigateToLogs(summary.id)}
