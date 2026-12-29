@@ -881,93 +881,86 @@ fun CounterItem(
                             modifier = Modifier.weight(0.45f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "Step",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            val step = parsedStep ?: return@IconButton
-                                            val nextAmount = adjustIncrementByStep(
-                                                currentAmount = counter.lastIncrementAmount,
-                                                step = step,
-                                                deltaSign = -1
-                                            )
-                                            editStepText = step.toString()
-                                            if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
-                                                onAdjustIncrement(nextAmount, step)
-                                            }
-                                        },
-                                        enabled = parsedStep != null &&
-                                            !(counter.lastIncrementAmount <= 1 && parsedStep == counter.incrementStep),
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Remove,
-                                            contentDescription = "Decrease increment by step",
-                                            modifier = Modifier.size(20.dp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val step = parsedStep ?: return@IconButton
+                                        val nextAmount = adjustIncrementByStep(
+                                            currentAmount = counter.lastIncrementAmount,
+                                            step = step,
+                                            deltaSign = -1
                                         )
-                                    }
-
-                                    BasicTextField(
-                                        value = editStepText,
-                                        onValueChange = { newValue ->
-                                            editStepText = newValue.filter { it.isDigit() }
-                                        },
-                                        modifier = Modifier
-                                            .width(60.dp)
-                                            .onFocusChanged { focusState ->
-                                                val wasFocused = isStepFocused
-                                                isStepFocused = focusState.isFocused
-                                                if (wasFocused && !focusState.isFocused) {
-                                                    commitStepEdit()
-                                                }
-                                            },
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Number,
-                                            imeAction = ImeAction.Done
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onDone = {
-                                                commitStepEdit()
-                                                isStepFocused = false
-                                                focusManager.clearFocus()
-                                            }
-                                        ),
-                                        singleLine = true,
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        textStyle = MaterialTheme.typography.headlineLarge.copy(
-                                            textAlign = TextAlign.Center,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        editStepText = step.toString()
+                                        if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
+                                            onAdjustIncrement(nextAmount, step)
+                                        }
+                                    },
+                                    enabled = parsedStep != null &&
+                                        !(counter.lastIncrementAmount <= 1 && parsedStep == counter.incrementStep),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Remove,
+                                        contentDescription = "Decrease increment by step",
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                }
 
-                                    IconButton(
-                                        onClick = {
-                                            val step = parsedStep ?: return@IconButton
-                                            val nextAmount = adjustIncrementByStep(
-                                                currentAmount = counter.lastIncrementAmount,
-                                                step = step,
-                                                deltaSign = +1
-                                            )
-                                            editStepText = step.toString()
-                                            if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
-                                                onAdjustIncrement(nextAmount, step)
+                                BasicTextField(
+                                    value = editStepText,
+                                    onValueChange = { newValue ->
+                                        editStepText = newValue.filter { it.isDigit() }
+                                    },
+                                    modifier = Modifier
+                                        .width(60.dp)
+                                        .onFocusChanged { focusState ->
+                                            val wasFocused = isStepFocused
+                                            isStepFocused = focusState.isFocused
+                                            if (wasFocused && !focusState.isFocused) {
+                                                commitStepEdit()
                                             }
                                         },
-                                        enabled = parsedStep != null,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Add,
-                                            contentDescription = "Increase increment by step",
-                                            modifier = Modifier.size(20.dp)
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            commitStepEdit()
+                                            isStepFocused = false
+                                            focusManager.clearFocus()
+                                        }
+                                    ),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    textStyle = MaterialTheme.typography.headlineLarge.copy(
+                                        textAlign = TextAlign.Center,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+
+                                IconButton(
+                                    onClick = {
+                                        val step = parsedStep ?: return@IconButton
+                                        val nextAmount = adjustIncrementByStep(
+                                            currentAmount = counter.lastIncrementAmount,
+                                            step = step,
+                                            deltaSign = +1
                                         )
-                                    }
+                                        editStepText = step.toString()
+                                        if (nextAmount != counter.lastIncrementAmount || step != counter.incrementStep) {
+                                            onAdjustIncrement(nextAmount, step)
+                                        }
+                                    },
+                                    enabled = parsedStep != null,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Increase increment by step",
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
