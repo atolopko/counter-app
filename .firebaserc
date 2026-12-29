@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "counter-app-202612"
+  },
+  "targets": {
+    "counter-app-202612": {
+      "hosting": {
+        "prod": ["counter-app-202612"],
+        "dev": ["counter-app-202612-dev"]
+      }
+    }
+  }
+}

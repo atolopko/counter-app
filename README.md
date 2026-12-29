@@ -7,7 +7,7 @@ Cloud-ready full-stack personal counter and event history tracker (**TypeScript 
 - `apps/android/` — Native Kotlin + Jetpack Compose (Material 3) + Vico charting Android app (`com.example.counterapp`), using Credential Manager + Firebase Auth and Hidden Dev Mode.
 - `packages/shared/` — `@counter-app/shared`: Shared Zod schemas and TypeScript DTOs used by the API and ready for future web clients.
 - `infra/` — Cloud Build (`cloudbuild.yaml`), Cloud Run deployment (`deploy-cloud-run.sh`), Cloud Logging metrics (`setup-observability.sh`), and PostgreSQL backup/restore scripts (`db-dump.sh`, `db-restore.sh`).
-- `apps/web/` *(planned)* — Future sibling React/Vite web app sharing `@counter-app/shared` and Firebase Auth/Hosting (see [§9](#9-future-sibling-web-app-appsweb)).
+- `apps/web/` — `@counter-app/web`: React 19 + Vite + Tailwind CSS v4 (Material 3) web client sharing `@counter-app/shared`, with optimistic `localStorage` outbox sync and Firebase Auth/Hosting (see [§9](#9-web-application-appsweb--local-dev--firebase-hosting)).
 
 ---
 
@@ -15,11 +15,11 @@ Cloud-ready full-stack personal counter and event history tracker (**TypeScript 
 
 ### Live Cloud Services (`us-east1` · Free Tier Scale-to-Zero)
 
-| Environment | API Base URL (Cloud Run) | Cloud Run Service | Neon Branch | Auth Mode |
-| :--- | :--- | :--- | :--- | :--- |
-| **`local`** | `http://localhost:8080` (`npm run dev:api`) | Local Fastify server | Neon `dev` (`.env.local`) or offline `PGlite` | `AUTH_MODE=dev` (`X-Dev-User-Email`) |
-| **`dev`** | https://counter-app-api-dev-vvcbu74mca-ue.a.run.app | `counter-app-api-dev` | `dev` (`br-steep-boat-bm1pdr7t`) | Firebase Google OAuth + Allowlist |
-| **`prod`** | https://counter-app-api-prod-vvcbu74mca-ue.a.run.app | `counter-app-api-prod` | `production` (`br-late-cloud-bmq9gbwx`) | Firebase Google OAuth + Allowlist |
+| Environment | Web App URL (Firebase Hosting) | API Base URL (Cloud Run) | Cloud Run Service | Neon Branch | Auth Mode |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`local`** | `http://localhost:5173` (`npm run dev:web`) | `http://localhost:8080` (`npm run dev:api`) | Local Fastify server | Neon `dev` (`.env.local`) or offline `PGlite` | `AUTH_MODE=dev` (`X-Dev-User-Email`) |
+| **`dev`** | https://counter-app-202612-dev.web.app | https://counter-app-api-dev-vvcbu74mca-ue.a.run.app | `counter-app-api-dev` | `dev` (`br-steep-boat-bm1pdr7t`) | Firebase Google OAuth + Allowlist |
+| **`prod`** | https://counter-app-202612.web.app | https://counter-app-api-prod-vvcbu74mca-ue.a.run.app | `counter-app-api-prod` | `production` (`br-late-cloud-bmq9gbwx`) | Firebase Google OAuth + Allowlist |
 
 ### Consoles & Identifiers
 - **GCP Project**: `counter-app-202612` (Project Number `327148059325`, Region `us-east1`)
@@ -401,20 +401,61 @@ Copy `apps/android/app/build/outputs/apk/debug/app-debug.apk` to your phone (e.g
 
 ---
 
-## 9. Future Sibling Web App (`apps/web`)
+## 9. Web Application (`apps/web`) — Local Dev & Firebase Hosting
 
-The monorepo is intentionally structured so a sibling React/Vite web client (`apps/web`) can be added with zero backend refactoring:
-- **Shared Contracts**: Import Zod schemas and TypeScript DTOs directly from `@counter-app/shared` (`packages/shared/src/index.ts`).
-- **CORS & Auth Ready**: `apps/api` already supports `CORS_ORIGINS` (defaulting to `http://localhost:5173,http://localhost:3000`) and shares Firebase project `counter-app-202612` for Google Sign-In.
-- **Same-Origin Hosting**: Add `firebase.json` hosting targets (`dev` and `prod`) rewriting `/api/**` to Cloud Run services `counter-app-api-dev` and `counter-app-api-prod`—identical to the HomeStock deployment pattern.
-- **Richer Export & Reporting**: Data export workflows (beyond the lossless JSON API endpoints) will be provided in the future web app rather than in the Android app.
+The React 19 + Vite + Tailwind CSS v4 (Material 3) web client (`@counter-app/web`) shares Zod schemas and TypeScript DTOs from `@counter-app/shared` and supports both local dev mode and same-origin Firebase Hosting in `dev` and `prod`. Its Counter Logs view includes responsive SVG History graphs (`Added` bar chart anchored at `minY = 0`, `Total` line/area chart anchored at `minY = openingCount`, and goal threshold lines/pills/legend) matching Android `v2.1`.
+
+### Local Development
+```bash
+# Terminal 1: Start local API (offline PGlite or Neon dev)
+FORCE_PGLITE=true INITIAL_ADMIN_EMAIL=atolopko@gmail.com npm run dev:api
+
+# Terminal 2: Start Vite dev server at http://localhost:5173 with Dev Email quick sign-in
+VITE_AUTH_MODE=dev VITE_APP_ENV=local npm run dev:web
+```
+
+To test the local Vite app against the **live Cloud Run `dev` API** with real Firebase Google Sign-In (requires `http://localhost:5173` / `localhost` in Firebase Authorized Domains):
+```bash
+VITE_DEV_PROXY_TARGET=https://counter-app-api-dev-vvcbu74mca-ue.a.run.app VITE_APP_ENV=dev npm run dev:web
+```
+
+### Firebase Hosting Deployment (`dev` & `prod`)
+Root `firebase.json` and `.firebaserc` configure two hosting targets (`dev` → `counter-app-202612-dev`, `prod` → `counter-app-202612`), rewriting `/api/**` and `/health` to `counter-app-api-dev` / `counter-app-api-prod` in `us-east1`:
+
+```bash
+# Deploy to DEV (https://counter-app-202612-dev.web.app)
+VITE_APP_ENV=dev \
+VITE_APP_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)" \
+VITE_APP_GIT_SHA="$(git rev-parse --short=8 HEAD)" \
+npm run build --workspace=@counter-app/shared && \
+VITE_APP_ENV=dev \
+VITE_APP_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)" \
+VITE_APP_GIT_SHA="$(git rev-parse --short=8 HEAD)" \
+npm run build --workspace=@counter-app/web && \
+firebase deploy --only hosting:dev
+
+# Deploy to PROD (https://counter-app-202612.web.app)
+VITE_APP_ENV=prod \
+VITE_APP_GIT_BRANCH="v2.2" \
+VITE_APP_GIT_SHA="$(git rev-parse --short=8 HEAD)" \
+npm run build --workspace=@counter-app/shared && \
+VITE_APP_ENV=prod \
+VITE_APP_GIT_BRANCH="v2.2" \
+VITE_APP_GIT_SHA="$(git rev-parse --short=8 HEAD)" \
+npm run build --workspace=@counter-app/web && \
+firebase deploy --only hosting:prod
+```
+
+> **Authorized Domains Note**: Firebase Google Sign-In requires every hosting origin (`counter-app-202612-dev.web.app`, `counter-app-202612-dev.firebaseapp.com`, `counter-app-202612.web.app`, `counter-app-202612.firebaseapp.com`, and `localhost`) to be listed under **Firebase Console → Authentication → Settings → Authorized domains**.
 
 ---
 
 ## 10. Documentation & Key Source Paths
 - Technical Specification: [docs/tech_spec.md](./docs/tech_spec.md)
+- Web App Technical Specification: [docs/web_app_tech_spec.md](./docs/web_app_tech_spec.md)
 - Neon Branch Policy: [neon.ts](./neon.ts)
 - Shared DTO & Zod validation package: `packages/shared/src/index.ts`
 - API source & SQL migrations: `apps/api/src/` · `apps/api/sql/`
+- Web App source: `apps/web/src/`
 - Infrastructure scripts: `infra/deploy-cloud-run.sh` · `infra/setup-observability.sh` · `infra/db-dump.sh` · `infra/db-restore.sh`
 - Android App source: `apps/android/app/src/main/kotlin/com/example/counterapp/`

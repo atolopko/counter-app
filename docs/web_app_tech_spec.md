@@ -686,8 +686,8 @@ Matches Android `v2.1`'s `AddEditCounterDialog` (#20, #24):
 - **Actions**: `Cancel`, `Save` (disabled while name is blank or any goal input is invalid).
 - **Edit Mode Extra**: Red destructive button `Trash2` + `"Delete Counter"` → opens **Typed-Name Confirmation Modal** (`"Delete Counter?"`, `"Please type \"<initialName>\" to confirm:"`, `"Delete Permanently"` disabled until `confirmText.trim() === initialName.trim()`).
 
-### 7.6 Counter Logs View — Ranges, `< Label >` Window Nav & Day-Only Editing (`src/pages/CounterLogsPage.tsx`)
-Exact port of Android `v2.1` `HistoryBucketing.kt` + `HistoryScreen.kt` log list (#21, #22) with **zero graphing UI**:
+### 7.6 Counter Logs View — Ranges, `< Label >` Window Nav, History Graphs & Day-Only Editing (`src/pages/CounterLogsPage.tsx`)
+Exact port of Android `v2.1` `HistoryBucketing.kt`, `HistoryViewModel.kt`, `HistoryChart.kt`, and `HistoryScreen.kt` (#21, #22, #23, #24, #31, #36, #37):
 
 - **Top App Bar**:
   - Left: Back icon button (`ArrowLeft`, `aria-label="Back to counters"`) → navigates back to `/`.
@@ -696,7 +696,12 @@ Exact port of Android `v2.1` `HistoryBucketing.kt` + `HistoryScreen.kt` log list
 - **Sticky Filter & Window Header (`max-w-2xl mx-auto px-4 pt-3 pb-2 space-y-2.5 border-b border-[var(--m3-outline-variant)]/50`)**:
   1. **5-Range Segmented Control (`HistoryRangeSelector.tsx`)**:
      - Fixed 5 options matching Android `HistoryRange`: **`Day`** | **`Week`** | **`4W`** | **`Qtr`** | **`Year`** (NO `"All"`).
-     - Default selected range on Web: **`DAY`** so per-event logs and edit/delete controls are immediately accessible when opening Counter Logs (since there is no chart above the log list). Switching range resets `windowOffset = 0`.
+     - Default selected range on Web: **`WEEK`** (matching Android `v2.1` so the 7-day chart is immediately visible on open, while `Day` is one click left for per-event editing). Switching range resets `windowOffset = 0`.
+  2. **History Graphs (`HistoryChart.tsx` & `src/lib/historyChart.ts`)**:
+     - Zero-dependency responsive SVG chart with an **`Added | Total`** (`DELTA | CUMULATIVE`) segmented mode toggle.
+     - **`Added` (`DELTA`)**: Rounded vertical bar chart anchored at `minY = 0` (extending below `0` only for negative deltas).
+     - **`Total` (`CUMULATIVE`)**: Line + gradient area chart anchored at `minY = openingCount` (via `closingCountBefore`), with point dots when `points.length <= 16`.
+     - **Goal Thresholds**: Dashed horizontal reference lines in `GoalColors` (`--goal-daily`, `--goal-weekly`, `--goal-monthly`, `--goal-yearly`) with non-overlapping right-edge label pills and a compact legend row, plus hover/focus tooltips.
   2. **Time Window Scroll Navigation Bar (`TimeWindowNav.tsx`)**:
      - Left chevron (`ChevronLeft`, `aria-label="Previous window"`), centered descriptive label (`text-sm font-semibold tabular-nums`), Right chevron (`ChevronRight`, `aria-label="Next window"`).
      - Clicking `<` decrements `windowOffset` (`offset - 1`); clicking `>` increments `windowOffset` (`Math.min(0, offset + 1)`). Right arrow `>` is **disabled** when `windowOffset === 0`.
