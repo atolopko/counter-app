@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 
 export function ModalBackdrop({
   children,
@@ -25,7 +26,7 @@ export function ModalBackdrop({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [busy, disableEscape, onClose]);
 
-  return (
+  const modal = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
       onClick={() => {
@@ -43,4 +44,8 @@ export function ModalBackdrop({
       </div>
     </div>
   );
+
+  // Portal to document.body so fixed positioning is never trapped inside an
+  // ancestor containing block (e.g. TopBar's backdrop-blur header).
+  return createPortal(modal, document.body);
 }
