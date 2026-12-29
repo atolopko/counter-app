@@ -67,26 +67,33 @@ data class ChartYAxisScale(
 )
 
 /**
- * Computes window-scoped Y-axis bounds from the values present in the selected time window,
- * expanded to include any [primaryGoalValues] so the matching timescale goal line is always
- * visible even before the user reaches it. Non-primary longer-timescale goals are intentionally
- * excluded here and clipped by [filterVisibleGoalLines].
+ * Computes window-scoped Y-axis bounds anchored to a mode-specific baseline:
+ * - [ChartMode.DELTA] ("Added"): anchors at `0`, extending below `0` only if negative deltas exist.
+ * - [ChartMode.CUMULATIVE] ("Total"): anchors at [openingCount] (the counter value at the end of
+ *   the preceding period), extending lower only if negative edits dip below [openingCount].
  *
- * - When both `values` and `primaryGoalValues` are empty, returns a safe default scale `0..4`.
- * - When `rawMin < rawMax`, keeps `minY == rawMin` and `maxY == rawMax` without stretching to `0`.
- * - When `rawMin == rawMax`, pads symmetrically (`0..4` for `0`; `v ± max(1, |v| / 10)` for non-zero)
- *   so `maxY > minY` and coordinate mapping never divides by zero.
+ * Bounds are expanded to include any [primaryGoalValues] so the matching timescale goal line is
+ * always visible even before the user reaches it. Non-primary longer-timescale goals are
+ * intentionally excluded here and clipped by [filterVisibleGoalLines].
+ *
+ * - When `rawMin < rawMax`, keeps `minY == rawMin` and `maxY == rawMax`.
+ * - When `rawMin == rawMax` (flat or empty window), keeps `minY == rawMin` (never dipping below
+ *   the anchor) and pads upward (`rawMax + pad`, guarded against [Int.MAX_VALUE] overflow) so
+ *   `maxY > minY` and coordinate mapping never divides by zero.
  */
-fun computeYAxisScale(
+internal fun computeYAxisScale(
     values: List<Int>,
+    mode: ChartMode,
+    openingCount: Int = 0,
     primaryGoalValues: List<Int> = emptyList()
 ): ChartYAxisScale {
-    if (values.isEmpty() && primaryGoalValues.isEmpty()) {
-        return ChartYAxisScale(minY = 0, maxY = 4, ticks = listOf(0, 1, 2, 3, 4))
+    val anchorMin = when (mode) {
+        ChartMode.DELTA -> 0
+        ChartMode.CUMULATIVE -> openingCount
     }
 
-    var rawMin = if (values.isNotEmpty()) values.first() else primaryGoalValues.first()
-    var rawMax = rawMin
+    var rawMin = anchorMin
+    var rawMax = anchorMin
     for (v in values) {
         if (v < rawMin) rawMin = v
         if (v > rawMax) rawMax = v
@@ -101,13 +108,20 @@ fun computeYAxisScale(
     if (rawMin < rawMax) {
         minY = rawMin
         maxY = rawMax
-    } else if (rawMin == 0) {
-        minY = 0
-        maxY = 4
     } else {
-        val pad = maxOf(1L, abs(rawMin.toLong()) / 10L)
-        minY = (rawMin.toLong() - pad).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
-        maxY = (rawMax.toLong() + pad).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val pad = if (rawMax == 0) {
+            4L
+        } else {
+            maxOf(1L, abs(rawMax.toLong()) / 10L)
+        }
+        val paddedMax = (rawMax.toLong() + pad).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (paddedMax > rawMin) {
+            minY = rawMin
+            maxY = paddedMax
+        } else {
+            minY = (rawMin.toLong() - 1L).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
+            maxY = rawMax
+        }
     }
 
     val ticks = buildYAxisTicks(minY, maxY)
@@ -214,6 +228,7 @@ fun HistoryChart(
     points: List<ChartBucketPoint>,
     mode: ChartMode,
     modifier: Modifier = Modifier,
+    openingCount: Int = 0,
     goalLines: List<ChartGoalLine> = emptyList()
 ) {
     if (points.isEmpty()) {
@@ -240,8 +255,13 @@ fun HistoryChart(
     val primaryGoalValues = remember(goalLines) {
         goalLines.filter { it.isPrimary }.map { it.value }
     }
-    val scale = remember(values, primaryGoalValues) {
-        computeYAxisScale(values, primaryGoalValues)
+    val scale = remember(values, mode, openingCount, primaryGoalValues) {
+        computeYAxisScale(
+            values = values,
+            mode = mode,
+            openingCount = openingCount,
+            primaryGoalValues = primaryGoalValues
+        )
     }
     val visibleGoals = remember(goalLines, scale) { filterVisibleGoalLines(goalLines, scale) }
 
