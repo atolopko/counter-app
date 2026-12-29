@@ -403,7 +403,7 @@ Copy `apps/android/app/build/outputs/apk/debug/app-debug.apk` to your phone (e.g
 
 ## 9. Web Application (`apps/web`) — Local Dev & Firebase Hosting
 
-The React 19 + Vite + Tailwind CSS v4 (Material 3) web client (`@counter-app/web`) shares Zod schemas and TypeScript DTOs from `@counter-app/shared` and supports both local dev mode and same-origin Firebase Hosting in `dev` and `prod`.
+The React 19 + Vite + Tailwind CSS v4 (Material 3) web client (`@counter-app/web`) shares Zod schemas and TypeScript DTOs from `@counter-app/shared` and supports both local dev mode and same-origin Firebase Hosting in `dev` and `prod`. Its Counter Logs view includes responsive SVG History graphs (`Added` bar chart anchored at `minY = 0`, `Total` line/area chart anchored at `minY = openingCount`, and goal threshold lines/pills/legend) matching Android `v2.1`.
 
 ### Local Development
 ```bash

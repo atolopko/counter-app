@@ -364,6 +364,33 @@ function buildBucketSpecs(window: HistoryWindow): BucketSpec[] {
 }
 
 /**
+ * Returns the cumulative count from the last log strictly before `date`'s local midnight
+ * when ordered by `(timestampMs, seq, id)`, or `0` if no such log exists.
+ * Matches Android HistoryBucketing.kt `closingCountBefore` 1:1.
+ */
+export function closingCountBefore(
+  date: LocalDate,
+  allLogs: EventLogDto[]
+): number {
+  if (allLogs.length === 0) return 0;
+  const cutoffMs = localStartOfDayMs(date);
+  let best: EventLogDto | null = null;
+  for (const log of allLogs) {
+    if (log.timestampMs >= cutoffMs) continue;
+    if (
+      best === null ||
+      log.timestampMs > best.timestampMs ||
+      (log.timestampMs === best.timestampMs &&
+        (log.seq > best.seq ||
+          (log.seq === best.seq && log.id.localeCompare(best.id) > 0)))
+    ) {
+      best = log;
+    }
+  }
+  return best?.resultingCount ?? 0;
+}
+
+/**
  * Filters, sorts, and buckets logs for the given HistoryWindow.
  * Matches Android HistoryBucketing.kt 1:1.
  */
@@ -375,13 +402,7 @@ export function aggregateHistoryWindow(
     (a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq || a.id.localeCompare(b.id)
   );
 
-  let openingCount = 0;
-  for (let i = sortedAsc.length - 1; i >= 0; i--) {
-    if (sortedAsc[i].timestampMs < window.startMs) {
-      openingCount = sortedAsc[i].resultingCount;
-      break;
-    }
-  }
+  const openingCount = closingCountBefore(window.startDate, allLogs);
 
   const windowLogsAsc = sortedAsc.filter(
     (log) => log.timestampMs >= window.startMs && log.timestampMs < window.endExclusiveMs

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateHistoryWindow,
+  closingCountBefore,
   computeHistoryWindow,
   localStartOfDayMs,
   type LocalDate
@@ -177,5 +178,84 @@ describe('aggregateHistoryWindow', () => {
     expect(yearAgg.groupedLogRows[0].entryCount).toBe(2);
     expect(yearAgg.groupedLogRows[0].delta).toBe(5);
     expect(yearAgg.groupedLogRows[0].closingCount).toBe(5);
+  });
+
+  it('carries forward openingCount across zero-delta buckets', () => {
+    const dec21Noon = localStartOfDayMs({ year: 2026, month: 12, day: 21 }) + 12 * 3_600_000;
+    const dec24Noon = localStartOfDayMs({ year: 2026, month: 12, day: 24 }) + 12 * 3_600_000;
+
+    const week = computeHistoryWindow('WEEK', DEC_28_2026, 0);
+    const agg = aggregateHistoryWindow(
+      [makeLog('prior', dec21Noon, 10, 10, 1), makeLog('mid', dec24Noon, 4, 14, 2)],
+      week
+    );
+
+    expect(agg.openingCount).toBe(10);
+    expect(agg.buckets).toHaveLength(7);
+    // Dec 22 & Dec 23 have 0 delta and carry forward 10
+    expect(agg.buckets[0]).toMatchObject({
+      axisLabel: '12/22',
+      delta: 0,
+      openingCount: 10,
+      closingCount: 10
+    });
+    expect(agg.buckets[1]).toMatchObject({
+      axisLabel: '12/23',
+      delta: 0,
+      openingCount: 10,
+      closingCount: 10
+    });
+    // Dec 24 adds 4 -> 14
+    expect(agg.buckets[2]).toMatchObject({
+      axisLabel: '12/24',
+      delta: 4,
+      openingCount: 10,
+      closingCount: 14
+    });
+    // Dec 25..28 carry forward 14
+    expect(agg.buckets[6]).toMatchObject({
+      axisLabel: '12/28',
+      delta: 0,
+      openingCount: 14,
+      closingCount: 14
+    });
+  });
+});
+
+describe('closingCountBefore', () => {
+  it('returns 0 when logs are empty or all logs are at/after local midnight', () => {
+    expect(closingCountBefore(DEC_28_2026, [])).toBe(0);
+
+    const midnight = localStartOfDayMs(DEC_28_2026);
+    const logs = [
+      makeLog('at-midnight', midnight, 5, 5, 1),
+      makeLog('after-midnight', midnight + 1000, 3, 8, 2)
+    ];
+    expect(closingCountBefore(DEC_28_2026, logs)).toBe(0);
+  });
+
+  it('returns resultingCount of the latest log strictly before local midnight', () => {
+    const midnight = localStartOfDayMs(DEC_28_2026);
+    const logs = [
+      makeLog('early', midnight - 10_000, 4, 4, 1),
+      makeLog('just-before', midnight - 1, 6, 10, 2),
+      makeLog('at-midnight', midnight, 5, 15, 3)
+    ];
+    expect(closingCountBefore(DEC_28_2026, logs)).toBe(10);
+  });
+
+  it('breaks timestamp ties by seq and then id', () => {
+    const ts = localStartOfDayMs(DEC_28_2026) - 5_000;
+    const bySeq = [
+      makeLog('z-id', ts, 2, 20, 1),
+      makeLog('a-id', ts, 5, 25, 2)
+    ];
+    expect(closingCountBefore(DEC_28_2026, bySeq)).toBe(25);
+
+    const byId = [
+      makeLog('log-a', ts, 2, 30, 1),
+      makeLog('log-b', ts, 5, 35, 1)
+    ];
+    expect(closingCountBefore(DEC_28_2026, byId)).toBe(35);
   });
 });
