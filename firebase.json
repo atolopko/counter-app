@@ -1,0 +1,54 @@
+{
+  "hosting": [
+    {
+      "target": "prod",
+      "public": "apps/web/dist",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "/api/**",
+          "run": {
+            "serviceId": "counter-app-api-prod",
+            "region": "us-east1"
+          }
+        },
+        {
+          "source": "/health",
+          "run": {
+            "serviceId": "counter-app-api-prod",
+            "region": "us-east1"
+          }
+        },
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ]
+    },
+    {
+      "target": "dev",
+      "public": "apps/web/dist",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "/api/**",
+          "run": {
+            "serviceId": "counter-app-api-dev",
+            "region": "us-east1"
+          }
+        },
+        {
+          "source": "/health",
+          "run": {
+            "serviceId": "counter-app-api-dev",
+            "region": "us-east1"
+          }
+        },
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ]
+    }
+  ]
+}
