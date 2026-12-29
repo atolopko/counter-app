@@ -1,6 +1,6 @@
 # Count It! — Technical Specification
 
-This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, and future web app integration plan for **Count It!**.
+This document specifies the cloud architecture, PostgreSQL 16 schema, REST API contract, authentication & per-user isolation model, and web app integration for **Count It!**.
 
 ---
 
@@ -10,7 +10,7 @@ This document specifies the cloud architecture, PostgreSQL 16 schema, REST API c
 flowchart LR
   subgraph Clients
     AND["Native Android App<br/>(Kotlin + Compose)<br/>com.example.counterapp"]
-    WEB["Future Web App<br/>(apps/web · React + Vite)"]
+    WEB["Web App<br/>(apps/web · React + Vite)"]
   end
 
   subgraph Auth["Firebase Auth (counter-app-202612)"]
@@ -30,10 +30,11 @@ flowchart LR
   end
 
   AND -->|"Credential Manager"| FB
-  WEB -.->|"Firebase JS SDK"| FB
+  WEB -->|"Firebase JS SDK"| FB
   AND -->|"HTTPS + Bearer JWT"| CR_PROD
   AND -.->|"Hidden Dev Mode"| CR_DEV
-  WEB -.->|"Firebase Hosting /api/** rewrite"| CR_PROD
+  WEB -->|"Firebase Hosting /api/** rewrite"| CR_PROD
+  WEB -.->|"Firebase Hosting dev /api/** rewrite"| CR_DEV
 
   CR_PROD -->|"Verify JWT"| FB
   CR_DEV -->|"Verify JWT"| FB
@@ -47,6 +48,7 @@ flowchart LR
 
 ### Runtime & Deployment Topology
 - **API Runtime**: Node.js 22 + Fastify 5 (`apps/api`), sharing Zod schemas and TypeScript types from `@counter-app/shared` (`packages/shared`).
+- **Web Client (`apps/web`)**: React 19 + Vite + Tailwind CSS v4 (Material 3) SPA (`@counter-app/web`), deployed to Firebase Hosting (`dev` and `prod` targets) with same-origin `/api/**` and `/health` rewrites to Cloud Run and a scoped `localStorage` optimistic increment outbox. See [docs/web_app_tech_spec.md](./web_app_tech_spec.md).
 - **Database Drivers**:
   - **Cloud / Neon**: `pg.Pool` over pooled `DATABASE_URL` (`-pooler` hostname) for runtime queries, and direct `DATABASE_URL_UNPOOLED` for startup/CLI SQL migrations.
   - **Local / Test**: Embedded PostgreSQL 16 via `@electric-sql/pglite` when `FORCE_PGLITE=true` or in Vitest (`NODE_ENV=test`), requiring zero local Docker containers.
@@ -201,12 +203,12 @@ Interactive OpenAPI/Swagger documentation is served at `GET /docs`.
 
 ---
 
-## 5. Future `apps/web` Integration Blueprint
+## 5. Web Application (`apps/web`) & Firebase Hosting
 
-Adding a sibling React/Vite web application under `apps/web/` requires minimal wiring:
-1. **Workspace Package**: Create `apps/web/package.json` (`@counter-app/web`) depending on `@counter-app/shared` (already included in root `"workspaces": ["packages/*", "apps/*"]`).
-2. **Firebase Web Auth**: Initialize Firebase JS SDK against project `counter-app-202612`, attach `Authorization: Bearer <idToken>` on API requests (or `X-Dev-User-Email` when `VITE_AUTH_MODE=dev` locally).
+The sibling React 19 + Vite web application under `apps/web/` (`@counter-app/web`) is implemented and documented in full in [docs/web_app_tech_spec.md](./web_app_tech_spec.md):
+1. **Workspace Package**: `apps/web/package.json` (`@counter-app/web`) imports Zod schemas and TypeScript DTOs directly from `@counter-app/shared`.
+2. **Firebase Web Auth**: `apps/web/src/lib/firebase.ts` initializes the Firebase JS SDK against project `counter-app-202612` (`Count It! Web`), attaching `Authorization: Bearer <idToken>` on API requests (or `X-Dev-User-Email` synchronously when `VITE_AUTH_MODE=dev` locally).
 3. **Dev Proxy & Firebase Hosting**:
-   - In `apps/web/vite.config.ts`, proxy `/api` → `http://localhost:8080` (or `VITE_DEV_PROXY_TARGET`).
-   - Add root `firebase.json` hosting targets (`dev` and `prod`) rewriting `/api/**` to Cloud Run `counter-app-api-dev` and `counter-app-api-prod` for same-origin API calls without CORS overhead.
-   - Authorize any secondary Firebase Hosting domain under **Firebase Console → Authentication → Settings → Authorized domains**.
+   - `apps/web/vite.config.ts` proxies `/api` and `/health` → `http://localhost:8080` (or `VITE_DEV_PROXY_TARGET`).
+   - Root `firebase.json` and `.firebaserc` define `dev` (`counter-app-202612-dev`) and `prod` (`counter-app-202612`) hosting targets rewriting `/api/**` and `/health` to Cloud Run `counter-app-api-dev` and `counter-app-api-prod` in `us-east1` for same-origin API calls without CORS overhead.
+   - All Firebase Hosting domains (`counter-app-202612-dev.web.app`, `counter-app-202612.web.app`, and `localhost`) must be authorized under **Firebase Console → Authentication → Settings → Authorized domains**.
